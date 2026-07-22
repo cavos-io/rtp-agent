@@ -1902,7 +1902,7 @@ func (va *PipelineAgent) startActiveTTSSegment(ctx context.Context, session *Age
 		return nil, err
 	}
 	if useAlignedTranscript {
-		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
+		ttsGen.timedTextDone = va.forwardTimedTextToTranscriptSynchronizerWithOutput(session, ttsGen.TimedTextCh, transcriptSync)
 	}
 	return &activeTTSSegment{
 		input:             input,
@@ -2389,7 +2389,7 @@ func (va *PipelineAgent) synthesizeSpeech(ctx context.Context, session *AgentSes
 	}
 	defer cleanupTextForward()
 	if useAlignedTranscript {
-		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
+		ttsGen.timedTextDone = va.forwardTimedTextToTranscriptSynchronizerWithOutput(session, ttsGen.TimedTextCh, transcriptSync)
 	}
 	return va.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, transcriptionDone, speech, published)
 }
@@ -2406,7 +2406,7 @@ func (va *PipelineAgent) playTTSGeneration(ctx context.Context, session *AgentSe
 	published := &publishedTranscript{}
 	if va.useTTSAlignedTranscript(session) {
 		transcriptSync.ExpectTimedText()
-		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
+		ttsGen.timedTextDone = va.forwardTimedTextToTranscriptSynchronizerWithOutput(session, ttsGen.TimedTextCh, transcriptSync)
 	}
 	transcriptionDone := va.forwardAgentOutputTranscription(session, transcriptSync, published)
 	return va.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, transcriptionDone, speech, published)
@@ -2754,10 +2754,31 @@ func (va *PipelineAgent) forwardAgentOutputTranscription(session *AgentSession, 
 }
 
 func forwardTimedTextToTranscriptSynchronizer(timedTextCh <-chan tts.TimedString, syncer *TranscriptSynchronizer) <-chan struct{} {
+	return (*PipelineAgent)(nil).forwardTimedTextToTranscriptSynchronizerWithOutput(nil, timedTextCh, syncer)
+}
+
+func (va *PipelineAgent) forwardTimedTextToTranscriptSynchronizerWithOutput(session *AgentSession, timedTextCh <-chan tts.TimedString, syncer *TranscriptSynchronizer) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var output TextOutput
+		if session != nil {
+			output = session.TextOutput()
+		}
+		if output != nil {
+			defer output.Flush()
+		}
 		for timedText := range timedTextCh {
+			if timedText.Text == "" {
+				continue
+			}
+			if output != nil {
+				value := timedText
+				if err := output.CaptureText(context.Background(), TextOutputChunk{Text: timedText.Text, Timed: &value}); err != nil {
+					va.emitError(err, output)
+					return
+				}
+			}
 			syncer.PushTimedText(timedText)
 		}
 	}()
