@@ -177,9 +177,6 @@ func (va *PipelineAgent) resetGenerationCtxUnlessPaused() {
 		if activity.hasActiveFalseInterruptionPause() {
 			return
 		}
-		if activity.bargeInGateGoverns() && va.session.AgentStateValue() == AgentStateSpeaking {
-			return
-		}
 	}
 	va.mu.Lock()
 	va.resetGenerationCtxLocked()
@@ -1080,40 +1077,14 @@ func (va *PipelineAgent) OnSpeechScheduled(ctx context.Context, speech *SpeechHa
 			}
 			if forwardedText != "" && speech.Generation.AssistantMessage != nil {
 				speech.Generation.AssistantMessage.Interrupted = speech.IsInterrupted()
-				if ttsGen != nil && (ttsGen.TTFBSet || ttsGen.TTFB > 0) {
-					if speech.Generation.AssistantMessage.Metrics == nil {
-						speech.Generation.AssistantMessage.Metrics = make(map[string]any)
-					}
-					speech.Generation.AssistantMessage.Metrics["tts_node_ttfb"] = ttsGen.TTFB.Seconds()
-				}
-				started, stopped := 0.0, 0.0
-				if ttsGen != nil {
-					started, stopped = ttsGen.StartedSpeakingAt, ttsGen.StoppedSpeakingAt
-				}
+				speech.Generation.AssistantMessage.Content = []llm.ChatContent{{Text: forwardedText}}
 				chatCtx, chatMu := va.chatContext()
 				chatMu.Lock()
-				committed := commitAssistantWithWeave(chatCtx, speech, started, stopped,
-					llm.ChatMessageArgs{Text: forwardedText, Interrupted: speech.IsInterrupted()},
-					speech.Generation.AssistantMessage)
+				insertChatItemIfMissing(chatCtx, speech.Generation.AssistantMessage)
 				chatMu.Unlock()
-				logWovenCommit(session, committed, started, stopped)
-				for _, item := range committed {
-					if m, ok := item.(*llm.ChatMessage); ok && m.TranscriptOnly {
-						continue // fallback record: no live emit, matches recordTranscriptOnlyUserMessage
-					}
-					addSpeechChatItemIfMissing(speech, item)
-					session.EmitConversationItemAdded(item)
-				}
+				addSpeechChatItemIfMissing(speech, speech.Generation.AssistantMessage)
+				session.EmitConversationItemAdded(speech.Generation.AssistantMessage)
 			}
-		}
-		if cps := speech.takeBackchannelCheckpoints(); len(cps) > 0 {
-			// Speech ended without a weavable commit: record the parked
-			// backchannels transcript-only so they aren't lost.
-			chatCtx, chatMu := va.chatContext()
-			chatMu.Lock()
-			insertTranscriptOnlyCheckpoints(chatCtx, cps)
-			chatMu.Unlock()
-			session.Logger().Infow("backchannel_weave.stranded_fallback", "count", len(cps))
 		}
 		_ = speech.MarkGenerationDone()
 		session.UpdateAgentState(AgentStateListening)
@@ -1487,36 +1458,16 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 				args.Extra = genData.GeneratedExtra
 			}
 			args.Metrics = metrics
-			started, stopped := 0.0, 0.0
-			if ttsGen != nil {
-				started, stopped = ttsGen.StartedSpeakingAt, ttsGen.StoppedSpeakingAt
-			}
 			activeChatMu.Lock()
-			committed := commitAssistantWithWeave(activeChatCtx, opts.SpeechHandle, started, stopped, args, nil)
+			msg := activeChatCtx.AddMessage(args)
 			activeChatMu.Unlock()
-			logWovenCommit(session, committed, started, stopped)
-			for _, item := range committed {
-				if m, ok := item.(*llm.ChatMessage); ok && m.TranscriptOnly {
-					// fallback backchannel record: transcript-only, no live emit —
-					// same contract as recordTranscriptOnlyUserMessage.
-					continue
-				}
-				session.EmitConversationItemAdded(item)
-				if opts.SpeechHandle != nil {
-					opts.SpeechHandle.AddChatItems(item)
-				}
+			session.EmitConversationItemAdded(msg)
+			if opts.SpeechHandle != nil {
+				opts.SpeechHandle.AddChatItems(msg)
 			}
 		}
 
 		if opts.SpeechHandle != nil {
-			// Drain checkpoints that could not be woven — nothing committed, or parked in the race
-			// window after the commit's drain. Record transcript-only so none is silently lost.
-			if cps := opts.SpeechHandle.takeBackchannelCheckpoints(); len(cps) > 0 {
-				activeChatMu.Lock()
-				insertTranscriptOnlyCheckpoints(activeChatCtx, cps)
-				activeChatMu.Unlock()
-				session.Logger().Infow("backchannel_weave.stranded_fallback", "count", len(cps))
-			}
 			_ = opts.SpeechHandle.MarkGenerationDone()
 		}
 		closeReplyDone()
@@ -2607,9 +2558,8 @@ func (va *PipelineAgent) forwardTextToTranscriptSynchronizer(ctx context.Context
 	return out, done
 }
 
-// publishedTranscript collects the caption text a transcription forwarder actually emitted.
-// Written only by that goroutine, so it is safe to read once the forwarder's done channel
-// closes — which every playTTSGenerationWithTranscript return path waits for.
+// publishedTranscript collects emitted caption text for interrupted reply history.
+// Read it only after the transcription forwarder finishes.
 type publishedTranscript struct{ text string }
 
 func (va *PipelineAgent) forwardAgentOutputTranscription(session *AgentSession, syncer *TranscriptSynchronizer, pub *publishedTranscript) <-chan struct{} {
