@@ -1568,7 +1568,7 @@ func TestPipelineAgentMarksSpeakingAfterFirstAudioFrame(t *testing.T) {
 
 	playDone := make(chan error, 1)
 	go func() {
-		_, err := agent.playTTSGenerationWithTranscript(context.Background(), session, ttsGen, transcriptSync, done, nil)
+		_, err := agent.playTTSGenerationWithTranscript(context.Background(), session, ttsGen, transcriptSync, done, nil, nil)
 		playDone <- err
 	}()
 
@@ -1628,7 +1628,7 @@ func TestPipelineAgentSpeakingSpanUsesAgentTurnContext(t *testing.T) {
 	transcriptSync := NewTranscriptSynchronizer(0)
 	defer transcriptSync.Close()
 
-	if _, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, closedChannel(), nil); err != nil {
+	if _, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, closedChannel(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	session.UpdateAgentState(AgentStateListening)
@@ -1682,7 +1682,7 @@ func TestPipelineAgentCanceledTTSForwardingClearsPlayback(t *testing.T) {
 		return nil
 	}
 
-	_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil)
+	_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil, nil)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("playTTSGenerationWithTranscript error = %v, want context.Canceled", err)
@@ -1721,7 +1721,7 @@ func TestPipelineAgentCanceledPublishAudioClearsPlayback(t *testing.T) {
 		return context.Canceled
 	}
 
-	_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil)
+	_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil, nil)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("playTTSGenerationWithTranscript error = %v, want context.Canceled", err)
@@ -1752,7 +1752,7 @@ func TestPipelineAgentPlayTTSCancelsWhenNoAudioFrames(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil)
+		_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, done, nil, nil)
 		resultCh <- err
 	}()
 
@@ -7083,7 +7083,7 @@ func TestPipelineAgentAgentOutputTranscriptionFinalPreservesReferenceWhitespace(
 	events := session.AgentOutputTranscribedEvents()
 	syncer := NewTranscriptSynchronizer(0)
 	agent := &PipelineAgent{}
-	done := agent.forwardAgentOutputTranscription(session, syncer)
+	done := agent.forwardAgentOutputTranscription(session, syncer, nil)
 
 	syncer.PushText("  padded answer  ")
 	syncer.Close()
@@ -7115,7 +7115,7 @@ func TestPipelineAgentAlignedAgentOutputTranscriptionFinalPreservesReferenceWhit
 	events := session.AgentOutputTranscribedEvents()
 	timedTextCh := make(chan tts.TimedString, 1)
 	agent := &PipelineAgent{}
-	done := agent.forwardAlignedAgentOutputTranscription(session, timedTextCh)
+	done := agent.forwardAlignedAgentOutputTranscription(session, timedTextCh, nil)
 
 	timedTextCh <- tts.TimedString{Text: "  aligned answer  "}
 	close(timedTextCh)
