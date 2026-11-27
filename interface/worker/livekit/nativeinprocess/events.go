@@ -13,6 +13,12 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 	if err = proto.Unmarshal(raw.data, ev); err != nil {
 		return err
 	}
+	if batch := ev.GetLogs(); batch != nil {
+		for _, record := range batch.GetRecords() {
+			forwardNativeLog(record)
+		}
+		return nil
+	}
 	defer func() { err = errors.Join(err, r.release(ev)) }()
 	if ev.GetByteStreamReaderEvent() != nil {
 		return r.preConnectEvent(ev.GetByteStreamReaderEvent())
