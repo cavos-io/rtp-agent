@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
+	"slices"
 )
 
 // ConnectMicrophone keeps the selected caller across microphone republishing.
@@ -34,6 +35,9 @@ func (s *Session) observePublication(identity string, p *pb.TrackPublicationInfo
 	}
 	if p.GetKind() == pb.TrackKind_KIND_AUDIO && p.GetSource() == pb.TrackSource_SOURCE_MICROPHONE {
 		s.microphones[p.GetSid()] = true
+		if !s.subscribedOnce && p.GetSid() == s.trackSID {
+			s.preConnectAdvertised.Store(slices.Contains(p.GetAudioFeatures(), pb.AudioTrackFeature_TF_PRECONNECT_BUFFER))
+		}
 	}
 }
 

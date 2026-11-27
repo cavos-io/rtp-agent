@@ -167,3 +167,28 @@ func TestPreConnectFailureNeverDeliversPartialAudio(t *testing.T) {
 		})
 	}
 }
+
+func TestPreConnectWaitUsesSelectedMicrophoneFeature(t *testing.T) {
+	s := newSession(context.Background(), 1)
+	defer s.cancel()
+	s.microphone, s.participant, s.trackSID = true, "caller", "mic"
+	publication := &pb.TrackPublicationInfo{
+		Sid: proto.String("mic"), Kind: pb.TrackKind_KIND_AUDIO.Enum(), Source: pb.TrackSource_SOURCE_MICROPHONE.Enum(),
+	}
+	s.observePublication("caller", publication)
+	if s.HasPreConnectBuffer() {
+		t.Fatal("ordinary microphone would delay live audio")
+	}
+	publication.AudioFeatures = []pb.AudioTrackFeature{pb.AudioTrackFeature_TF_PRECONNECT_BUFFER}
+	s.observePublication("other", publication)
+	publication.Sid = proto.String("other-track")
+	s.observePublication("caller", publication)
+	if s.HasPreConnectBuffer() {
+		t.Fatal("unselected publication enabled startup buffering")
+	}
+	publication.Sid = proto.String("mic")
+	s.observePublication("caller", publication)
+	if !s.HasPreConnectBuffer() {
+		t.Fatal("selected microphone lost its startup buffer")
+	}
+}

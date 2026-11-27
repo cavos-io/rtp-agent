@@ -25,6 +25,8 @@ type preConnectReader struct {
 	timer    *time.Timer
 }
 
+func (s *Session) HasPreConnectBuffer() bool { return s.preConnectAdvertised.Load() }
+
 func (s *Session) PreConnectAudio() <-chan PreConnectAudio { return s.preConnectAudio }
 
 // ConnectMicrophoneCallWithPreConnect adds bounded startup audio delivery. A zero

@@ -31,6 +31,7 @@ type Frame struct {
 	PCM []int16
 }
 type Session struct {
+	preConnectAdvertised                  atomic.Bool
 	preConnectStopped                     atomic.Bool
 	preConnectEnabled                     bool
 	preConnectComplete                    bool
