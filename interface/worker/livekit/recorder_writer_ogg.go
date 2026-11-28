@@ -3,6 +3,7 @@
 package livekit
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/hraban/opus"
@@ -16,6 +17,7 @@ type oggRecordingWriter struct {
 	writer         *oggwriter.OggWriter
 	encoder        *opus.Encoder
 	sampleRate     int
+	pending        []int16
 	sequenceNumber uint16
 	timestamp      uint32
 }
@@ -43,26 +45,54 @@ func newRecordingWriter(outputPath string, sampleRate int) (recordingWriter, err
 }
 
 func (w *oggRecordingWriter) WritePCM(stereo []int16) (int, error) {
-	chunkSamples := w.sampleRate / 50
-	opusBuf := make([]byte, 4000)
-	written := 0
-	for i := 0; i+chunkSamples <= len(stereo)/2; i += chunkSamples {
-		n, err := w.encoder.Encode(stereo[i*2:(i+chunkSamples)*2], opusBuf)
-		if err != nil {
-			return written, fmt.Errorf("encode opus: %w", err)
+	packetSize := 2 * (w.sampleRate / 50)
+	accepted := len(stereo) / 2
+	if len(w.pending) > 0 {
+		n := min(packetSize-len(w.pending), len(stereo))
+		w.pending = append(w.pending, stereo[:n]...)
+		stereo = stereo[n:]
+		if len(w.pending) < packetSize {
+			return accepted, nil
 		}
-		packet := &rtp.Packet{
-			Header:  rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: w.sequenceNumber, Timestamp: w.timestamp},
-			Payload: opusBuf[:n],
+		if err := w.writePacket(w.pending); err != nil {
+			return 0, err
 		}
-		if err := w.writer.WriteRTP(packet); err != nil {
-			return written, fmt.Errorf("write ogg packet: %w", err)
-		}
-		w.sequenceNumber++
-		w.timestamp += uint32(chunkSamples)
-		written += chunkSamples
+		w.pending = w.pending[:0]
 	}
-	return written, nil
+	for len(stereo) >= packetSize {
+		if err := w.writePacket(stereo[:packetSize]); err != nil {
+			return accepted - len(stereo)/2, err
+		}
+		stereo = stereo[packetSize:]
+	}
+	w.pending = append(w.pending, stereo...)
+	return accepted, nil
 }
 
-func (w *oggRecordingWriter) Close() error { return w.writer.Close() }
+func (w *oggRecordingWriter) writePacket(samples []int16) error {
+	var opusBuf [4000]byte
+	n, err := w.encoder.Encode(samples, opusBuf[:])
+	if err != nil {
+		return fmt.Errorf("encode opus: %w", err)
+	}
+	packet := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: w.sequenceNumber, Timestamp: w.timestamp},
+		Payload: opusBuf[:n],
+	}
+	if err := w.writer.WriteRTP(packet); err != nil {
+		return fmt.Errorf("write ogg packet: %w", err)
+	}
+	w.sequenceNumber++
+	w.timestamp += uint32(len(samples) / 2)
+	return nil
+}
+
+func (w *oggRecordingWriter) Close() error {
+	var err error
+	if len(w.pending) > 0 {
+		packet := make([]int16, 2*(w.sampleRate/50))
+		copy(packet, w.pending)
+		err = w.writePacket(packet)
+	}
+	return errors.Join(err, w.writer.Close())
+}

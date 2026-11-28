@@ -91,6 +91,10 @@ func TestCancelLateConnectRetainsOwnership(t *testing.T) {
 	result := &pb.ConnectCallback_Result{Room: &pb.OwnedRoom{Handle: &pb.FfiOwnedHandle{Id: proto.Uint64(10)}}, LocalParticipant: &pb.OwnedParticipant{Handle: &pb.FfiOwnedHandle{Id: proto.Uint64(11)}}}
 	sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_Connect{Connect: &pb.ConnectCallback{AsyncId: proto.Uint64(id), Message: &pb.ConnectCallback_Result_{Result: result}}}})
 	req = <-requests
+	if req.GetReadyForRoomEvent().GetRoomHandle() != 10 {
+		t.Fatalf("late room must acknowledge readiness before disconnect, got %T", req.Message)
+	}
+	req = <-requests
 	if req.GetDisconnect().GetRoomHandle() != 10 {
 		t.Fatal("late room was not disconnected")
 	}
@@ -110,6 +114,16 @@ func TestCancelLateConnectRetainsOwnership(t *testing.T) {
 		t.Fatal("no final disposal")
 	}
 }
+func TestFFIPanicPreservesOriginalMessage(t *testing.T) {
+	const message = "timed out waiting for ReadyForRoomEventRequest (room_handle=10)"
+	events := make(chan callbackEvent, 1)
+	sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_Panic{Panic: &pb.Panic{Message: proto.String(message)}}})
+	err := (&Runtime{}).dispatch(<-events)
+	if err == nil || err.Error() != "native panic callback: "+message {
+		t.Fatalf("panic diagnostic: %v", err)
+	}
+}
+
 func sendFake(t *testing.T, ch chan callbackEvent, ev *pb.FfiEvent) {
 	t.Helper()
 	fillRequired(ev.ProtoReflect())

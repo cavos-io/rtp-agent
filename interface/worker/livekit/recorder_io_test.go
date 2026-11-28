@@ -672,3 +672,38 @@ func TestRecorderIOPeriodicFlushRetainsFutureOutputAndDrainsTail(t *testing.T) {
 		t.Fatal("final flush retained output frames")
 	}
 }
+
+func TestRecorderIOFlushPreservesLateOutputAndBufferedInput(t *testing.T) {
+	r := NewRecorderIO(nil)
+	start := time.Unix(100, 0)
+	now := start
+	r.now = func() time.Time { return now }
+	writer := &capturingRecordingWriter{}
+	r.started, r.writer = true, writer
+	frame := func(n int, marker byte) *model.AudioFrame {
+		data := make([]byte, n*2)
+		for i := 0; i < n; i++ {
+			data[i*2] = marker
+		}
+		return &model.AudioFrame{Data: data, SampleRate: 1000, NumChannels: 1, SamplesPerChannel: uint32(n)}
+	}
+	r.RecordInput(frame(800, 1))
+	r.RecordOutput(frame(200, 2))
+	now = start.Add(450 * time.Millisecond)
+	r.flush(1000, now, false)
+	now = start.Add(490 * time.Millisecond)
+	r.RecordOutput(frame(200, 3))
+	now = start.Add(time.Second)
+	r.flush(1000, now, true)
+	for i := 0; i < 800; i++ {
+		right := int16(0)
+		if i < 200 {
+			right = 2
+		} else if i < 400 {
+			right = 3
+		}
+		if writer.pcm[2*i] != 1 || writer.pcm[2*i+1] != right {
+			t.Fatalf("sample %d = %v, want [1 %d]", i, writer.pcm[2*i:2*i+2], right)
+		}
+	}
+}

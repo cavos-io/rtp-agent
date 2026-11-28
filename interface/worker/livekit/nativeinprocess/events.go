@@ -26,8 +26,8 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 	if ev.GetTextStreamReaderEvent() != nil {
 		return r.chatEvent(ev.GetTextStreamReaderEvent())
 	}
-	if ev.GetPanic() != nil {
-		return errors.New("native panic callback")
+	if event := ev.GetPanic(); event != nil {
+		return fmt.Errorf("native panic callback: %s", event.GetMessage())
 	}
 	if handled, e := r.dtmfCallback(ev); handled {
 		return e
@@ -60,6 +60,11 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 			return errors.New("missing native room/local handle")
 		}
 		r.rooms[s.room] = s
+		// FFI waits for readiness even if this connect completed after cancellation.
+		_, e = r.b.request(&pb.FfiRequest{Message: &pb.FfiRequest_ReadyForRoomEvent{ReadyForRoomEvent: &pb.ReadyForRoomEventRequest{RoomHandle: proto.Uint64(s.room)}}})
+		if e != nil {
+			return r.failSession(s, e)
+		}
 		// Cancellation before completion still owns the returned room. Close it before
 		// dropping handles; never abandon a successful late connection.
 		if s.ctx.Err() != nil || r.ctx.Err() != nil {
@@ -90,10 +95,6 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 		_, e = r.b.request(&pb.FfiRequest{Message: &pb.FfiRequest_PublishTrack{PublishTrack: &pb.PublishTrackRequest{LocalParticipantHandle: proto.Uint64(s.local), TrackHandle: proto.Uint64(s.output), Options: &pb.TrackPublishOptions{Source: pb.TrackSource_SOURCE_MICROPHONE.Enum(), Dtx: proto.Bool(false)}, RequestAsyncId: proto.Uint64(id)}}})
 		if e != nil {
 			delete(r.pending, id)
-			return r.failSession(s, e)
-		}
-		_, e = r.b.request(&pb.FfiRequest{Message: &pb.FfiRequest_ReadyForRoomEvent{ReadyForRoomEvent: &pb.ReadyForRoomEventRequest{RoomHandle: proto.Uint64(s.room)}}})
-		if e != nil {
 			return r.failSession(s, e)
 		}
 	}

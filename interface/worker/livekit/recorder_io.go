@@ -28,7 +28,9 @@ type RecorderIO struct {
 	outFrames []recordedAudioFrame
 	auxFrames []recordedAudioFrame
 
-	writer recordingWriter
+	// Only the recording goroutine consumes these sample ranges.
+	pending [3][]normalizedRecordedFrame
+	writer  recordingWriter
 
 	done          chan struct{}
 	closeComplete chan struct{}
@@ -141,6 +143,7 @@ func (r *RecorderIO) Start(outputPath string, sampleRate int) error {
 	r.timestamp = 0
 	r.timelineStart = nil
 	r.writtenSamples = 0
+	r.pending = [3][]normalizedRecordedFrame{}
 	r.err = nil
 	r.InputStartTime = nil
 	r.OutputStartTime = nil
@@ -311,15 +314,8 @@ func (r *RecorderIO) flush(sampleRate int, endTime time.Time, drain bool) {
 		r.mu.Unlock()
 		return
 	}
-	var inFrames, outFrames, auxFrames []recordedAudioFrame
-	if drain {
-		inFrames, outFrames, auxFrames = r.inFrames, r.outFrames, r.auxFrames
-		r.inFrames, r.outFrames, r.auxFrames = nil, nil, nil
-	} else {
-		inFrames, r.inFrames = recordedFramesUntil(r.inFrames, endTime)
-		outFrames, r.outFrames = recordedFramesUntil(r.outFrames, endTime)
-		auxFrames, r.auxFrames = recordedFramesUntil(r.auxFrames, endTime)
-	}
+	inFrames, outFrames, auxFrames := r.inFrames, r.outFrames, r.auxFrames
+	r.inFrames, r.outFrames, r.auxFrames = nil, nil, nil
 	timelineStart := r.timelineStart
 	startSample := r.writtenSamples
 	r.mu.Unlock()
@@ -333,12 +329,11 @@ func (r *RecorderIO) flush(sampleRate int, endTime time.Time, drain bool) {
 	out := normalizeRecordedFrames(r.logger(), outFrames, uint32(sampleRate), *timelineStart)
 
 	aux := normalizeRecordedFrames(r.logger(), auxFrames, uint32(sampleRate), *timelineStart)
-	if drain {
-		for _, frames := range [][]normalizedRecordedFrame{in, out, aux} {
-			for _, f := range frames {
-				if frameEnd := f.startSample + int64(len(f.samples)); frameEnd > endSample {
-					endSample = frameEnd
-				}
+	for i, frames := range [3][]normalizedRecordedFrame{in, out, aux} {
+		r.pending[i] = append(r.pending[i], frames...)
+		if drain {
+			for _, f := range r.pending[i] {
+				endSample = max(endSample, f.startSample+int64(len(f.samples)))
 			}
 		}
 	}
@@ -347,9 +342,9 @@ func (r *RecorderIO) flush(sampleRate int, endTime time.Time, drain bool) {
 	}
 
 	stereoBuf := make([]int16, (endSample-startSample)*2)
-	copyRecordedChannel(stereoBuf, in, startSample, 0)
-	copyRecordedChannel(stereoBuf, out, startSample, 1)
-	mixRecordedChannel(stereoBuf, aux, startSample, 1)
+	copyRecordedChannel(stereoBuf, r.pending[0], startSample, 0)
+	copyRecordedChannel(stereoBuf, r.pending[1], startSample, 1)
+	mixRecordedChannel(stereoBuf, r.pending[2], startSample, 1)
 
 	writtenSamples, err := r.writer.WritePCM(stereoBuf)
 	if err != nil {
@@ -357,26 +352,25 @@ func (r *RecorderIO) flush(sampleRate int, endTime time.Time, drain bool) {
 		r.setRecordingError(fmt.Errorf("write recording audio: %w", err))
 	}
 
+	// Keep the unwritten suffix of every track for the next stereo block.
+	through := startSample + int64(writtenSamples)
+	for i, frames := range r.pending {
+		keep := frames[:0]
+		for _, f := range frames {
+			skip := max(int64(0), through-f.startSample)
+			if skip < int64(len(f.samples)) {
+				f.samples = f.samples[skip:]
+				f.startSample += skip
+				keep = append(keep, f)
+			}
+		}
+		clear(frames[len(keep):])
+		r.pending[i] = keep
+	}
 	r.mu.Lock()
-	r.writtenSamples = startSample + int64(writtenSamples)
+	r.writtenSamples = through
 	r.timestamp += uint32(writtenSamples)
 	r.mu.Unlock()
-}
-
-// recordedFramesUntil retains future frames and the unflushed tail of a crossing
-// frame. The next flush clips the already-written prefix at its sample boundary.
-func recordedFramesUntil(frames []recordedAudioFrame, end time.Time) ([]recordedAudioFrame, []recordedAudioFrame) {
-	ready := make([]recordedAudioFrame, 0, len(frames))
-	pending := frames[:0]
-	for _, frame := range frames {
-		if frame.receivedAt.Before(end) {
-			ready = append(ready, frame)
-		}
-		if frame.receivedAt.Add(audioFrameDuration(frame.frame)).After(end) {
-			pending = append(pending, frame)
-		}
-	}
-	return ready, pending
 }
 
 func (r *RecorderIO) setRecordingError(err error) {
