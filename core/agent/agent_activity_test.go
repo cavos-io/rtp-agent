@@ -5683,6 +5683,49 @@ func TestAgentActivityCompleteUserTurnEmitsEOUMetricsForGeneratedReply(t *testin
 	}
 }
 
+func TestAgentActivityFinalWithoutVADEpochFlagsStaleSpeechAnchor(t *testing.T) {
+	final := func(text string) *stt.SpeechEvent {
+		return &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: text, Confidence: 0.9}}}
+	}
+	for _, tc := range []struct {
+		name      string
+		vadSpeech bool
+		wantStale bool
+	}{
+		{"vad saw the speech", true, false},
+		{"vad missed the speech", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := NewAgent("test")
+			agent.TurnDetection = TurnDetectionModeVAD
+			session := NewAgentSession(agent, nil, AgentSessionOptions{})
+			activity := NewAgentActivity(agent, session)
+			agent.activity = activity
+			session.activity = activity
+
+			activity.appendSpeechEpoch(time.Now().Add(-3*time.Second), false)
+			activity.stampEpochStopped(time.Now().Add(-2 * time.Second))
+			activity.userTurnMu.Lock()
+			activity.consumeEpochForFinalLocked()
+			activity.userTurnMu.Unlock()
+			activity.userSpeechStartedAt = time.Now().Add(-3 * time.Second)
+			activity.userSpeechStoppedAt = time.Now().Add(-2 * time.Second)
+			if tc.vadSpeech {
+				activity.appendSpeechEpoch(time.Now().Add(-time.Second), false)
+				activity.stampEpochStopped(time.Now().Add(-500 * time.Millisecond))
+			}
+
+			activity.OnFinalTranscript(final("halo"))
+			activity.userTurnMu.Lock()
+			got := activity.staleSpeechAnchor
+			activity.userTurnMu.Unlock()
+			if got != tc.wantStale {
+				t.Fatalf("staleSpeechAnchor = %v, want %v", got, tc.wantStale)
+			}
+		})
+	}
+}
+
 func TestAgentActivityCompleteUserTurnAddsMetricsToGeneratedUserMessage(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual
@@ -5735,6 +5778,10 @@ func TestAgentActivityCompleteUserTurnAddsMetricsToGeneratedUserMessage(t *testi
 		hookDelay, ok := msg.Metrics["on_user_turn_completed_delay"].(float64)
 		if !ok || hookDelay < 0 {
 			t.Fatalf("user message on_user_turn_completed_delay = %#v, want non-negative float64", msg.Metrics["on_user_turn_completed_delay"])
+		}
+		hookDone, ok := msg.Metrics["hook_done_at"].(float64)
+		if !ok || hookDone <= 0 || hookDone > timeToUnixSeconds(time.Now()) {
+			t.Fatalf("user message hook_done_at = %#v, want absolute hook completion time", msg.Metrics["hook_done_at"])
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("completeUserTurn did not generate a reply")

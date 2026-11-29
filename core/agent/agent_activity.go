@@ -185,6 +185,8 @@ type AgentActivity struct {
 	userTurnLimitTranscript          string
 	userTurnLimitWordCount           int
 
+	staleSpeechAnchor bool
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -3464,6 +3466,10 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	turnSeq := a.nextUserTurnCompletionSeq()
 	a.userTurnCompletionMu.Lock()
 	defer a.userTurnCompletionMu.Unlock()
+	a.userTurnMu.Lock()
+	staleSpeechAnchor := a.staleSpeechAnchor
+	a.staleSpeechAnchor = false
+	a.userTurnMu.Unlock()
 	if info.StoppedSpeakingAt == nil {
 		a.userTurnMu.Lock()
 		if !a.userSpeechStoppedAt.IsZero() {
@@ -3626,8 +3632,13 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.Session.Logger().Errorw("error occurred during on_user_turn_completed", err)
 		return nil, nil
 	}
-	hookDelay := time.Since(hookStart).Seconds()
+	hookDone := time.Now()
+	hookDelay := hookDone.Sub(hookStart).Seconds()
 	newMsg.Metrics = metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+	newMsg.Metrics["hook_done_at"] = timeToUnixSeconds(hookDone)
+	if staleSpeechAnchor {
+		newMsg.Metrics["stale_speech_anchor"] = true
+	}
 	a.commitUserMessage(newMsg)
 	if info.ReplyAlreadyGenerated {
 		a.cancelPreemptiveGeneration()
