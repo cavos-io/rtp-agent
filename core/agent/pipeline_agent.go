@@ -1429,6 +1429,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 		if ttsGen != nil && (ttsGen.TTFBSet || ttsGen.TTFB > 0) {
 			metrics["tts_node_ttfb"] = ttsGen.TTFB.Seconds()
 		}
+		addTurnTimelineMetrics(metrics, genData, ttsGen)
 		interrupted := opts.SpeechHandle != nil && opts.SpeechHandle.IsInterrupted()
 		metrics = addAssistantSpeechMetrics(ctx, session, metrics, ttsGen, opts.UserMessage, interrupted)
 		forwardedText := genData.GeneratedText
