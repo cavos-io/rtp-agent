@@ -1,0 +1,164 @@
+package livekit
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cavos-io/rtp-agent/core/agent"
+	"github.com/cavos-io/rtp-agent/core/llm"
+)
+
+// B6: a hang-up stops the session while the agent speaks. The caller heard a prefix, and that
+// prefix must be stored, as in Python's AgentSession.aclose (force interrupt, then commit).
+
+func stopSession(t *testing.T, session *agent.AgentSession) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := session.Stop(ctx); err != nil {
+		t.Fatalf("Stop error = %v", err)
+	}
+}
+
+func assistantMessages(session *agent.AgentSession) []*llm.ChatMessage {
+	var out []*llm.ChatMessage
+	for _, msg := range session.ChatCtx.Messages() {
+		if msg.Role == llm.ChatRoleAssistant {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func TestStopCommitsPlayedPrefixOfSay(t *testing.T) {
+	// The single 4 s chunk is cut inside its first provider chunk: it needs #201's ForwardedAudio.
+	for name, chunk := range map[string]time.Duration{"20ms frames": 20 * time.Millisecond, "1s chunks": time.Second, "single 4s chunk": 4 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			h := newInterruptHarness(t, chunk, 4*time.Second, agent.AgentSessionOptions{})
+			full := "A " + strings.Repeat("kata ", 40)
+			handle := h.say(t, full)
+			h.waitEncoded(t, 'A', time.Second)
+
+			stopSession(t, h.session)
+			waitHandle(t, handle)
+
+			stored := assistantText(handle)
+			if stored == "" || !strings.HasPrefix(full, stored) || len(stored) > len(full)/2 {
+				t.Fatalf("stored %q (%d of %d chars) after encoding %v of 4s", stored, len(stored), len(full), h.enc.encoded('A', time.Time{}))
+			}
+			msgs := assistantMessages(h.session)
+			if len(msgs) != 1 || !msgs[0].Interrupted {
+				t.Fatalf("ChatCtx assistant messages = %d (want 1, interrupted)", len(msgs))
+			}
+		})
+	}
+}
+
+func TestStopCommitsPlayedPrefixOfLLMReply(t *testing.T) {
+	h := newLLMReplyHarness(t, 2*time.Second, reproReplyDur, reproReply)
+	handle, err := h.session.GenerateReply(context.Background(), "halo")
+	if err != nil {
+		t.Fatalf("GenerateReply error = %v", err)
+	}
+	h.waitEncodedAll(t, 3*time.Second)
+
+	stopSession(t, h.session)
+	waitHandle(t, handle)
+
+	stored, encoded := assistantText(handle), h.enc.encodedAll(time.Time{})
+	t.Logf("encoded %v, stored %q", encoded, stored)
+	if stored == "" || !strings.HasPrefix(reproReply, stored) {
+		t.Fatalf("stored %q, want a non-empty prefix of the reply", stored)
+	}
+	heard := float64(encoded) / float64(reproReplyDur)
+	share := float64(len(stored)) / float64(len(reproReply))
+	if share > heard+0.25 || share < heard-0.25 {
+		t.Fatalf("stored %.0f%% of the text after encoding %.0f%% of the audio", share*100, heard*100)
+	}
+}
+
+// B5 guard: speech the caller never heard is not stored at close.
+func TestStopStoresNothingForUnheardSpeech(t *testing.T) {
+	h := newInterruptHarness(t, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
+	h.rio.PauseAudioOutput()
+	handle := h.say(t, "A "+strings.Repeat("kata ", 40))
+	time.Sleep(300 * time.Millisecond) // parked behind the pause
+
+	stopSession(t, h.session)
+	h.rio.ResumeAudioOutput()
+	waitHandle(t, handle)
+
+	if got := h.enc.encoded('A', time.Time{}); got != 0 {
+		t.Fatalf("encoded %v while paused", got)
+	}
+	if msgs := assistantMessages(h.session); len(msgs) != 0 {
+		t.Fatalf("stored %d assistant messages for unheard speech: %q", len(msgs), msgs[0].TextContent())
+	}
+}
+
+// Stop clears On(...) listeners at teardown; the commit must land before that.
+func TestStopCommitsBeforeTeardownListenersAreCleared(t *testing.T) {
+	h := newInterruptHarness(t, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
+	var mu sync.Mutex
+	seen := 0
+	h.session.On("conversation_item_added", func(ev agent.Event) {
+		e, ok := ev.(*agent.ConversationItemAddedEvent)
+		if !ok {
+			return
+		}
+		if msg, ok := e.Item.(*llm.ChatMessage); ok && msg.Role == llm.ChatRoleAssistant {
+			mu.Lock()
+			seen++
+			mu.Unlock()
+		}
+	})
+	handle := h.say(t, "A "+strings.Repeat("kata ", 40))
+	h.waitEncoded(t, 'A', time.Second)
+
+	stopSession(t, h.session)
+	waitHandle(t, handle)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if seen != 1 {
+		t.Fatalf("listener saw %d assistant items, want 1", seen)
+	}
+}
+
+// The worker stops the session before it cancels the session's start context (B6 worker half).
+func TestStopThenStartCtxCancelCommitsPrefix(t *testing.T) {
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newInterruptHarnessOn(t, runCtx, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
+	full := "A " + strings.Repeat("kata ", 40)
+	handle := h.say(t, full)
+	h.waitEncoded(t, 'A', time.Second)
+
+	stopSession(t, h.session)
+	cancel()
+	waitHandle(t, handle)
+
+	if stored := assistantText(handle); stored == "" || !strings.HasPrefix(full, stored) {
+		t.Fatalf("stored %q, want a non-empty prefix", stored)
+	}
+}
+
+// Pins the contract: cancelling the start context first kills the speech without a commit,
+// so the worker must stop before it cancels.
+func TestStartCtxCancelBeforeStopDropsInFlightSpeech(t *testing.T) {
+	runCtx, cancel := context.WithCancel(context.Background())
+	h := newInterruptHarnessOn(t, runCtx, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
+	handle := h.say(t, "A "+strings.Repeat("kata ", 40))
+	h.waitEncoded(t, 'A', time.Second)
+
+	cancel()
+	waitHandle(t, handle)
+	stopSession(t, h.session)
+
+	if msgs := assistantMessages(h.session); len(msgs) != 0 {
+		t.Fatalf("stored %d assistant messages after a plain cancel", len(msgs))
+	}
+}
