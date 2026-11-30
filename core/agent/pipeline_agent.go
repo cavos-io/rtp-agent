@@ -2127,19 +2127,31 @@ func (va *PipelineAgent) forwardedAssistantTextAfterInterruption(ctx context.Con
 	if session.activity != nil {
 		session.activity.holdUserTranscriptsUntil(time.Now())
 	}
+	committed := func(text, source string) string {
+		session.Logger().Infow("interrupted_speech.committed",
+			"played_ms", ev.PlaybackPosition.Milliseconds(),
+			"source", source,
+			"stored_chars", len(text),
+			"generated_chars", len(generatedText))
+		return text
+	}
 	if ev.PlaybackPosition <= 0 {
-		return ""
+		return committed("", "none")
 	}
 	if ev.HasSynchronizedTranscript || ev.SynchronizedTranscript != "" {
-		return ev.SynchronizedTranscript
+		return committed(ev.SynchronizedTranscript, "playback_transcript")
 	}
 	// No transport-level sync: commit only the caption text that actually reached the caller.
 	// Without this the killed tail is stored as if spoken, and the LLM believes it said it.
 	// An empty caption means nothing intelligible was heard; never fall back to the full text.
 	if ttsGen != nil {
-		return ttsGen.PublishedTranscript
+		source := "published_caption"
+		if ttsGen.timedTextDone != nil {
+			source = "aligned_caption"
+		}
+		return committed(ttsGen.PublishedTranscript, source)
 	}
-	return generatedText
+	return committed(generatedText, "generated_text")
 }
 
 func (va *PipelineAgent) precomputeLLMGeneration(ctx context.Context, session *AgentSession, opts pipelineReplyOptions) (*LLMGenerationData, error) {
