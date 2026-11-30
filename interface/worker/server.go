@@ -314,8 +314,11 @@ func (s *AgentServer) ActiveJobs() []*JobContext {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	jobs := make([]*JobContext, 0, len(s.activeJobs))
+	jobs := make([]*JobContext, 0, len(s.activeJobs)+len(s.finishingJobs))
 	for _, jobCtx := range s.activeJobs {
+		jobs = append(jobs, jobCtx)
+	}
+	for _, jobCtx := range s.finishingJobs {
 		jobs = append(jobs, jobCtx)
 	}
 	return jobs

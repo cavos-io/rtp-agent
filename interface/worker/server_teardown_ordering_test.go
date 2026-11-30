@@ -257,6 +257,53 @@ func TestTimedOutSessionEndRetainsArtifactsUntilCallbackReturns(t *testing.T) {
 	waitForNoInflightJobs(t, server)
 }
 
+func TestAgentServerActiveJobsIncludesFinishingJobs(t *testing.T) {
+	server := NewAgentServer(WorkerOptions{})
+	jobCtx := NewJobContext(&livekit.Job{Id: "job-finishing"}, "", "", "")
+	roomIO := &blockingShutdownRoomIO{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	jobCtx.SetPrimaryRoomIO(roomIO)
+	server.mu.Lock()
+	server.activeJobs[jobCtx.JobID()] = jobCtx
+	server.mu.Unlock()
+
+	finished := make(chan struct{})
+	go func() {
+		server.finishJob(jobCtx)
+		close(finished)
+	}()
+
+	select {
+	case <-roomIO.started:
+	case <-time.After(time.Second):
+		close(roomIO.release)
+		t.Fatal("shutdown finalization did not start")
+	}
+
+	activeJobs := server.ActiveJobs()
+	if len(activeJobs) != 1 || activeJobs[0] != jobCtx {
+		close(roomIO.release)
+		t.Fatalf("ActiveJobs() = %#v, want finishing job", activeJobs)
+	}
+	if runningJobs := server.ActiveRunningJobs(); len(runningJobs) != 0 {
+		close(roomIO.release)
+		t.Fatalf("ActiveRunningJobs() = %#v, want no finishing jobs", runningJobs)
+	}
+
+	close(roomIO.release)
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("finishJob did not finish after shutdown released")
+	}
+	waitForNoInflightJobs(t, server)
+	if activeJobs := server.ActiveJobs(); len(activeJobs) != 0 {
+		t.Fatalf("ActiveJobs() = %#v after finalization, want empty", activeJobs)
+	}
+}
+
 func TestSessionEndPanicStillCleansUpArtifacts(t *testing.T) {
 	server := NewAgentServer(WorkerOptions{})
 	jobCtx, audioPath := jobContextWithRecording(t, "job-session-end-panic")
