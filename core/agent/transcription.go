@@ -158,7 +158,7 @@ func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
 		if timed {
 			s.lastStart = ts.StartTime
 		} else {
-			ts.StartTime = s.lastStart // an untimed piece rides with the word before it
+			ts.StartTime = max(ts.StartTime, s.lastStart) // never before the word ahead of it
 		}
 		s.timedWords = append(s.timedWords, ts)
 	case timedTextPaced:
@@ -199,7 +199,9 @@ func (s *TranscriptSynchronizer) Interrupt() {
 	for {
 		select {
 		case text := <-s.textCh:
-			s.textBuffer += text
+			if s.timedSource == timedTextUndecided { // TTS text, once it arrived, is the caption
+				s.textBuffer += text
+			}
 		default:
 			if rest := s.remainingLocked(); rest != "" {
 				select {
