@@ -612,6 +612,7 @@ type TTSGenerationData struct {
 	PublishedTranscript string
 	playbackTiming      *playbackTiming
 	stopPlaybackTiming  func()
+	timedTextDone       <-chan struct{} // aligned mode: TimedTextCh fully handed to the synchronizer
 }
 
 type TTSInferenceOptions struct {

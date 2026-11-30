@@ -6806,8 +6806,13 @@ func TestForwardersRecordPublishedTranscript(t *testing.T) {
 		timedTextCh <- tts.TimedString{Text: "spoken "}
 		timedTextCh <- tts.TimedString{Text: "prefix"}
 		close(timedTextCh)
+		syncer := NewTranscriptSynchronizer(0)
+		syncer.ExpectTimedText()
 		pub := &publishedTranscript{}
-		<-agent.forwardAlignedAgentOutputTranscription(session, timedTextCh, pub)
+		done := agent.forwardAgentOutputTranscription(session, syncer, pub)
+		<-forwardTimedTextToTranscriptSynchronizer(timedTextCh, syncer)
+		syncer.Close()
+		<-done
 		if pub.text != "spoken prefix" {
 			t.Fatalf("published transcript = %q, want %q", pub.text, "spoken prefix")
 		}
@@ -7156,10 +7161,15 @@ func TestPipelineAgentAlignedAgentOutputTranscriptionFinalPreservesReferenceWhit
 	events := session.AgentOutputTranscribedEvents()
 	timedTextCh := make(chan tts.TimedString, 1)
 	agent := &PipelineAgent{}
-	done := agent.forwardAlignedAgentOutputTranscription(session, timedTextCh, nil)
+	syncer := NewTranscriptSynchronizer(0)
+	syncer.ExpectTimedText()
+	done := agent.forwardAgentOutputTranscription(session, syncer, nil)
+	timedTextDone := forwardTimedTextToTranscriptSynchronizer(timedTextCh, syncer)
 
 	timedTextCh <- tts.TimedString{Text: "  aligned answer  "}
 	close(timedTextCh)
+	<-timedTextDone
+	syncer.Close()
 
 	select {
 	case <-done:

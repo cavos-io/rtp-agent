@@ -468,3 +468,90 @@ func TestLLMReplyAfterInterruptedReplyIsPublished(t *testing.T) {
 		t.Fatalf("second reply encoded %v of 2s", got)
 	}
 }
+
+// timedMarkedTTS is markedTTS with provider word timings: the reply's words are spread evenly
+// over its audio, and each chunk carries the timings of the words that start inside it, so a
+// multi-second chunk delivers its words seconds before they are played (as ElevenLabs does).
+type timedMarkedTTS struct{ markedTTS }
+
+func (m *timedMarkedTTS) Capabilities() tts.TTSCapabilities {
+	return tts.TTSCapabilities{Streaming: true, AlignedTranscript: true}
+}
+func (m *timedMarkedTTS) Stream(context.Context) (tts.SynthesizeStream, error) {
+	return &timedMarkedTTSStream{markedTTSStream: markedTTSStream{tts: &m.markedTTS, ended: make(chan struct{})}}, nil
+}
+
+type timedMarkedTTSStream struct {
+	markedTTSStream
+	words []string
+	next  int
+}
+
+func (s *timedMarkedTTSStream) Next() (*tts.SynthesizedAudio, error) {
+	start := s.sent
+	audio, err := s.markedTTSStream.Next()
+	if err != nil {
+		return audio, err
+	}
+	if s.words == nil {
+		s.mu.Lock()
+		s.words = strings.SplitAfter(s.text.String(), " ")
+		s.mu.Unlock()
+	}
+	per := s.tts.total / time.Duration(len(s.words))
+	for ; s.next < len(s.words) && time.Duration(s.next)*per < start+s.tts.frameDur; s.next++ {
+		at := time.Duration(s.next) * per
+		audio.TimedTranscript = append(audio.TimedTranscript, tts.TimedString{
+			Text: s.words[s.next], StartTime: at.Seconds(), EndTime: (at + per).Seconds(),
+		})
+	}
+	return audio, nil
+}
+
+// With provider word timings the stored text follows the heard audio to within a word, for
+// small frames and for multi-second chunks whose timings arrive long before playout.
+func TestLLMReplyInterruptWithAlignedTranscriptStoresHeardWords(t *testing.T) {
+	cases := map[string]struct{ chunk, playFor time.Duration }{
+		"20ms frames, cut early": {20 * time.Millisecond, 3 * time.Second},
+		"2s chunks, cut late":    {2 * time.Second, 7 * time.Second},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			session := agent.NewAgentSession(agent.NewAgent("test"), nil, agent.AgentSessionOptions{UseTTSAlignedTranscript: true})
+			session.LLM = &scriptedLLM{replies: []string{reproReply}}
+			session.TTS = &timedMarkedTTS{markedTTS{frameDur: tc.chunk, total: reproReplyDur}}
+			enc := &markerEncoder{}
+			rio := &RoomIO{AgentSession: session, audioTrack: newRoomIOTestAudioTrack(t), encoder: enc}
+			session.SetAudioOutputController(rio)
+			session.SetAudioPlaybackController(roomIOPlaybackController{rio: rio})
+			session.EnsureAssistant().SetPublishAudio(rio.PublishAudio)
+			if err := session.Start(context.Background()); err != nil {
+				t.Fatalf("session.Start error = %v", err)
+			}
+			t.Cleanup(func() { session.Shutdown() })
+			h := &interruptHarness{session: session, rio: rio, enc: enc}
+
+			handle, err := session.GenerateReply(context.Background(), "halo")
+			if err != nil {
+				t.Fatalf("GenerateReply error = %v", err)
+			}
+			h.waitEncodedAll(t, tc.playFor)
+			if err := session.Interrupt(false); err != nil {
+				t.Fatalf("Interrupt error = %v", err)
+			}
+			waitHandle(t, handle)
+			time.Sleep(400 * time.Millisecond)
+
+			stored, encoded := assistantText(handle), enc.encodedAll(time.Time{})
+			t.Logf("encoded %v, stored %q", encoded, stored)
+			if stored == "" || !strings.HasPrefix(reproReply, stored) {
+				t.Fatalf("stored %q, want a non-empty prefix of the reply", stored)
+			}
+			words := strings.Fields(reproReply)
+			heardWords := float64(len(words)) * float64(encoded) / float64(reproReplyDur)
+			if got := float64(len(strings.Fields(stored))); got > heardWords+1.5 || got < heardWords-1.5 {
+				t.Fatalf("stored %v words after encoding %.1f words of audio", got, heardWords)
+			}
+		})
+	}
+}
