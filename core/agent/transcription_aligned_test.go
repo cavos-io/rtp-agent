@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
+	"github.com/cavos-io/rtp-agent/core/llm"
 	"github.com/cavos-io/rtp-agent/core/tts"
 )
 
@@ -160,5 +162,47 @@ func TestTranscriptSynchronizerIgnoresTimedTextUnlessExpected(t *testing.T) {
 
 	if got := drainTranscript(t, syncer); got != "llm text " {
 		t.Fatalf("transcript = %q, want plain paced text when timed text is not expected", got)
+	}
+}
+
+// ElevenLabs sends the last word's timing on a frame-less final message; it must still reach
+// the caption, or every aligned reply loses its last word.
+func TestPipelineAgentAlignedTranscriptKeepsTimingFromFramelessMessage(t *testing.T) {
+	l := &fakeGenerationLLM{stream: &fakeGenerationLLMStream{chunks: []*llm.ChatChunk{
+		{Delta: &llm.ChoiceDelta{Content: "Halo, apa kabar?"}},
+	}}}
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{UseTTSAlignedTranscript: true})
+	agent := NewPipelineAgent(nil, nil, l, &fakePipelineTTS{
+		capabilities: tts.TTSCapabilities{Streaming: true, AlignedTranscript: true},
+		stream: &fakePipelineTTSStream{
+			frames: []*model.AudioFrame{
+				{Data: make([]byte, 4000), SampleRate: 1000, NumChannels: 1, SamplesPerChannel: 2000},
+				nil, // final message: timing only
+			},
+			timedTranscripts: [][]tts.TimedString{
+				{{Text: "Halo, ", StartTime: 0.0, EndTime: 0.4}},
+				{{Text: "apa kabar?", StartTime: 0.4, EndTime: 1.0}},
+			},
+		},
+	}, llm.NewChatContext())
+	agent.session = session
+	agent.ctx = context.Background()
+	events := session.AgentOutputTranscribedEvents()
+
+	agent.generateReply()
+
+	for deadline := time.After(2 * time.Second); ; {
+		select {
+		case ev := <-events:
+			if !ev.IsFinal {
+				continue
+			}
+			if ev.Transcript != "Halo, apa kabar?" {
+				t.Fatalf("final aligned transcript = %q, want the word timed on the frame-less message too", ev.Transcript)
+			}
+			return
+		case <-deadline:
+			t.Fatal("no final aligned transcript")
+		}
 	}
 }

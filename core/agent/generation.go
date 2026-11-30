@@ -1222,7 +1222,18 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 					}
 					return
 				}
-				if audio == nil || audio.Frame == nil || len(audio.Frame.Data) == 0 {
+				if audio == nil {
+					continue
+				}
+				// Providers may time the last word on a frame-less final message.
+				for _, timedText := range audio.TimedTranscript {
+					select {
+					case data.TimedTextCh <- timedText:
+					case <-streamCtx.Done():
+						return
+					}
+				}
+				if audio.Frame == nil || len(audio.Frame.Data) == 0 {
 					continue
 				}
 				if audio.SynthesisStartedAt.IsZero() {
@@ -1240,13 +1251,6 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 					}
 				}
 				recordAudioFrame()
-				for _, timedText := range audio.TimedTranscript {
-					select {
-					case data.TimedTextCh <- timedText:
-					case <-streamCtx.Done():
-						return
-					}
-				}
 				select {
 				case data.AudioCh <- audio.Frame:
 				case <-streamCtx.Done():
