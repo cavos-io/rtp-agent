@@ -32,7 +32,7 @@ func TestNativeDownloadPlatformAndRegistration(t *testing.T) {
 	for _, p := range plugin.RegisteredPlugins() {
 		if p.Package() == nativePluginPackage {
 			found = true
-			if p.Version() != "0.12.80" {
+			if p.Version() != "0.16.0" {
 				t.Fatal(p.Version())
 			}
 		}

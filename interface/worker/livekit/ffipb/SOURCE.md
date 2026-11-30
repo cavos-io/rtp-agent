@@ -2,10 +2,10 @@
 
 Generated Go bindings for the pinned LiveKit FFI runtime:
 
-- Runtime: **0.12.80**
-- Source: [livekit/rust-sdks](https://github.com/livekit/rust-sdks/tree/5a656c4bc4bc5c4f7fad17ab69044db3b487dfeb/livekit-ffi/protocol), revision `5a656c4bc4bc5c4f7fad17ab69044db3b487dfeb`
+- Runtime: **0.16.0**
+- Source: [livekit/rust-sdks](https://github.com/livekit/rust-sdks/tree/d3946c222a6fa9e87912f3fd6264fd9d8c2f19da/livekit-ffi/protocol), revision `d3946c222a6fa9e87912f3fd6264fd9d8c2f19da`
 - Protocol files: `livekit-ffi/protocol/*.proto`
-- Source archive SHA-256: `ccdb541f46116b36ebebce8546235a1a147659be671a919df745a61567d9eb02`
+- Source archive SHA-256: `080e39dbfcdf1686a2aa9510d9c952c7ca24f8cd18b3a250a106cd7d1b2f5d6d`
 - License: [Apache-2.0](LICENSE); upstream attribution in [NOTICE](NOTICE)
 
 Ordinary builds use these checked-in bindings without protobuf generation.
