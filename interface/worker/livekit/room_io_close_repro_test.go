@@ -162,3 +162,30 @@ func TestStartCtxCancelBeforeStopDropsInFlightSpeech(t *testing.T) {
 		t.Fatalf("stored %d assistant messages after a plain cancel", len(msgs))
 	}
 }
+
+// RoomIO's CloseSoon and the worker's Stop fire together on a SIP hang-up. Whichever wins the
+// lifecycle lock, the played prefix must be stored before the start context is cancelled.
+func TestConcurrentCloseSoonAndStopCommitPrefix(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		runCtx, cancel := context.WithCancel(context.Background())
+		h := newInterruptHarnessOn(t, runCtx, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
+		full := "A " + strings.Repeat("kata ", 40)
+		handle := h.say(t, full)
+		h.waitEncoded(t, 'A', time.Second)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.session.CloseSoon(agent.CloseReasonParticipantDisconnected)
+		}()
+		stopSession(t, h.session)
+		cancel()
+		wg.Wait()
+		waitHandle(t, handle)
+
+		if stored := assistantText(handle); stored == "" || !strings.HasPrefix(full, stored) {
+			t.Fatalf("iteration %d: stored %q, want a non-empty prefix", i, stored)
+		}
+	}
+}

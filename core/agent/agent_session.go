@@ -3694,8 +3694,10 @@ func (s *AgentSession) stop(ctx context.Context, commitPendingUserTurn bool) err
 		return nil
 	}
 	closingActivity := s.activity
-	if s.closing {
-		closingActivity = nil // closeSoon has already interrupted and waited
+	if ctx != nil && ctx.Value(sessionCloseTraceKey{}) != nil {
+		// closeSoon's own stop: it has already interrupted and waited. A direct Stop racing a
+		// pending closeSoon (closing set, interrupt not yet sent) must still interrupt.
+		closingActivity = nil
 	}
 	s.mu.Unlock()
 	// Python parity (_aclose_impl): store what the caller heard before teardown cancels it.
