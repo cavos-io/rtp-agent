@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
@@ -3388,33 +3389,35 @@ func TestAgentActivityUsesSessionMaxEndpointingDelay(t *testing.T) {
 }
 
 func TestAgentActivityUsesTurnDetectorLanguageThreshold(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeSTT
-	agent.TurnDetector = thresholdTurnDetector{
-		probability: 0.4,
-		thresholds:  map[string]float64{"en-US": 0.3},
-	}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		MinEndpointingDelay: 0.01,
-		MaxEndpointingDelay: 0.2,
-	})
-	activity := NewAgentActivity(agent, session)
-	defer activity.Stop()
-
-	activity.runEOUDetection(EndOfTurnInfo{
-		NewTranscript:        "done now",
-		TranscriptConfidence: 0.9,
-		Language:             "en-US",
-	})
-
-	select {
-	case msg := <-agent.turns:
-		if msg.TextContent() != "done now" {
-			t.Fatalf("turn message text = %q, want done now", msg.TextContent())
+	synctest.Test(t, func(t *testing.T) {
+		agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
+		agent.TurnDetection = TurnDetectionModeSTT
+		agent.TurnDetector = thresholdTurnDetector{
+			probability: 0.4,
+			thresholds:  map[string]float64{"en-US": 0.3},
 		}
-	case <-time.After(80 * time.Millisecond):
-		t.Fatal("OnUserTurnCompleted was not called after min delay; threshold was not applied")
-	}
+		session := NewAgentSession(agent, nil, AgentSessionOptions{
+			MinEndpointingDelay: 0.01,
+			MaxEndpointingDelay: 0.2,
+		})
+		activity := NewAgentActivity(agent, session)
+		defer activity.Stop()
+
+		activity.runEOUDetection(EndOfTurnInfo{
+			NewTranscript:        "done now",
+			TranscriptConfidence: 0.9,
+			Language:             "en-US",
+		})
+
+		select {
+		case msg := <-agent.turns:
+			if msg.TextContent() != "done now" {
+				t.Fatalf("turn message text = %q, want done now", msg.TextContent())
+			}
+		case <-time.After(80 * time.Millisecond):
+			t.Fatal("OnUserTurnCompleted was not called after min delay; threshold was not applied")
+		}
+	})
 }
 
 func TestAgentActivityEOUDetectionSpanIsChildOfEOUWait(t *testing.T) {
@@ -3565,7 +3568,7 @@ func TestAgentActivityUsesAudioTurnDetectorMaxEndpointingDelay(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 
-	activity.OnEndOfSpeech(nil)
+	activity.OnSTTEndOfSpeech(&stt.SpeechEvent{Type: stt.SpeechEventEndOfSpeech})
 
 	select {
 	case msg := <-agent.turns:

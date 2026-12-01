@@ -2606,7 +2606,7 @@ func TestRimeTTSExpiredPooledWebsocketCloseIsDeferredLikeReference(t *testing.T)
 						return
 					}
 					close(secondAccepted)
-					<-releaseFirstClose
+					_, _ = io.Copy(io.Discard, server)
 				}()
 			default:
 				server.Close()
