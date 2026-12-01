@@ -542,7 +542,11 @@ func (r *Runtime) run() {
 				s.parked = nil
 			}
 			if !s.rebindDeadline.IsZero() && !time.Now().Before(s.rebindDeadline) {
-				if e := r.failSession(s, errors.New("native track resubscription timed out")); e != nil {
+				cause := errors.New("native track resubscription timed out")
+				if s.microphone && s.awaitingTrack && !s.reconnecting && !s.microphones[s.trackSID] {
+					cause = fmt.Errorf("%w: unpublished microphone was not replaced", ErrSourceEnded)
+				}
+				if e := r.failSession(s, cause); e != nil {
 					err = e
 					break
 				}

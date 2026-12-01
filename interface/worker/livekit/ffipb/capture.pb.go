@@ -35,6 +35,63 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Bitrate unit expected by a GStreamer encoder property.
+type GstreamerBitrateUnit int32
+
+const (
+	GstreamerBitrateUnit_GSTREAMER_BITRATE_UNIT_BPS  GstreamerBitrateUnit = 0
+	GstreamerBitrateUnit_GSTREAMER_BITRATE_UNIT_KBPS GstreamerBitrateUnit = 1
+)
+
+// Enum value maps for GstreamerBitrateUnit.
+var (
+	GstreamerBitrateUnit_name = map[int32]string{
+		0: "GSTREAMER_BITRATE_UNIT_BPS",
+		1: "GSTREAMER_BITRATE_UNIT_KBPS",
+	}
+	GstreamerBitrateUnit_value = map[string]int32{
+		"GSTREAMER_BITRATE_UNIT_BPS":  0,
+		"GSTREAMER_BITRATE_UNIT_KBPS": 1,
+	}
+)
+
+func (x GstreamerBitrateUnit) Enum() *GstreamerBitrateUnit {
+	p := new(GstreamerBitrateUnit)
+	*p = x
+	return p
+}
+
+func (x GstreamerBitrateUnit) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GstreamerBitrateUnit) Descriptor() protoreflect.EnumDescriptor {
+	return file_capture_proto_enumTypes[0].Descriptor()
+}
+
+func (GstreamerBitrateUnit) Type() protoreflect.EnumType {
+	return &file_capture_proto_enumTypes[0]
+}
+
+func (x GstreamerBitrateUnit) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Do not use.
+func (x *GstreamerBitrateUnit) UnmarshalJSON(b []byte) error {
+	num, err := protoimpl.X.UnmarshalJSONEnum(x.Descriptor(), b)
+	if err != nil {
+		return err
+	}
+	*x = GstreamerBitrateUnit(num)
+	return nil
+}
+
+// Deprecated: Use GstreamerBitrateUnit.Descriptor instead.
+func (GstreamerBitrateUnit) EnumDescriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{0}
+}
+
 // Test patterns built into livekit-capture.
 type Pattern int32
 
@@ -68,11 +125,11 @@ func (x Pattern) String() string {
 }
 
 func (Pattern) Descriptor() protoreflect.EnumDescriptor {
-	return file_capture_proto_enumTypes[0].Descriptor()
+	return file_capture_proto_enumTypes[1].Descriptor()
 }
 
 func (Pattern) Type() protoreflect.EnumType {
-	return &file_capture_proto_enumTypes[0]
+	return &file_capture_proto_enumTypes[1]
 }
 
 func (x Pattern) Number() protoreflect.EnumNumber {
@@ -91,7 +148,7 @@ func (x *Pattern) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use Pattern.Descriptor instead.
 func (Pattern) EnumDescriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{0}
+	return file_capture_proto_rawDescGZIP(), []int{1}
 }
 
 // Kind of media a capture source produces.
@@ -127,11 +184,11 @@ func (x CaptureSourceKind) String() string {
 }
 
 func (CaptureSourceKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_capture_proto_enumTypes[1].Descriptor()
+	return file_capture_proto_enumTypes[2].Descriptor()
 }
 
 func (CaptureSourceKind) Type() protoreflect.EnumType {
-	return &file_capture_proto_enumTypes[1]
+	return &file_capture_proto_enumTypes[2]
 }
 
 func (x CaptureSourceKind) Number() protoreflect.EnumNumber {
@@ -150,7 +207,7 @@ func (x *CaptureSourceKind) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use CaptureSourceKind.Descriptor instead.
 func (CaptureSourceKind) EnumDescriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{1}
+	return file_capture_proto_rawDescGZIP(), []int{2}
 }
 
 // Why a capture ended without error.
@@ -186,11 +243,11 @@ func (x CaptureExit) String() string {
 }
 
 func (CaptureExit) Descriptor() protoreflect.EnumDescriptor {
-	return file_capture_proto_enumTypes[2].Descriptor()
+	return file_capture_proto_enumTypes[3].Descriptor()
 }
 
 func (CaptureExit) Type() protoreflect.EnumType {
-	return &file_capture_proto_enumTypes[2]
+	return &file_capture_proto_enumTypes[3]
 }
 
 func (x CaptureExit) Number() protoreflect.EnumNumber {
@@ -209,7 +266,214 @@ func (x *CaptureExit) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use CaptureExit.Descriptor instead.
 func (CaptureExit) EnumDescriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{2}
+	return file_capture_proto_rawDescGZIP(), []int{3}
+}
+
+// Why a capture ended with an error.
+type CaptureErrorKind int32
+
+const (
+	// The capture source failed or violated its contract.
+	CaptureErrorKind_CAPTURE_ERROR_KIND_SOURCE CaptureErrorKind = 0
+	// The RTC video source rejected a frame.
+	CaptureErrorKind_CAPTURE_ERROR_KIND_RTC CaptureErrorKind = 1
+	// The pump thread panicked.
+	CaptureErrorKind_CAPTURE_ERROR_KIND_PANICKED CaptureErrorKind = 2
+)
+
+// Enum value maps for CaptureErrorKind.
+var (
+	CaptureErrorKind_name = map[int32]string{
+		0: "CAPTURE_ERROR_KIND_SOURCE",
+		1: "CAPTURE_ERROR_KIND_RTC",
+		2: "CAPTURE_ERROR_KIND_PANICKED",
+	}
+	CaptureErrorKind_value = map[string]int32{
+		"CAPTURE_ERROR_KIND_SOURCE":   0,
+		"CAPTURE_ERROR_KIND_RTC":      1,
+		"CAPTURE_ERROR_KIND_PANICKED": 2,
+	}
+)
+
+func (x CaptureErrorKind) Enum() *CaptureErrorKind {
+	p := new(CaptureErrorKind)
+	*p = x
+	return p
+}
+
+func (x CaptureErrorKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CaptureErrorKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_capture_proto_enumTypes[4].Descriptor()
+}
+
+func (CaptureErrorKind) Type() protoreflect.EnumType {
+	return &file_capture_proto_enumTypes[4]
+}
+
+func (x CaptureErrorKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Do not use.
+func (x *CaptureErrorKind) UnmarshalJSON(b []byte) error {
+	num, err := protoimpl.X.UnmarshalJSONEnum(x.Descriptor(), b)
+	if err != nil {
+		return err
+	}
+	*x = CaptureErrorKind(num)
+	return nil
+}
+
+// Deprecated: Use CaptureErrorKind.Descriptor instead.
+func (CaptureErrorKind) EnumDescriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{4}
+}
+
+// Binding from WebRTC rate-control targets to a GStreamer encoder property.
+type GstreamerRateControl struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Name of the encoder element in the pipeline (e.g. `lk_encoder`).
+	Element *string `protobuf:"bytes,1,req,name=element" json:"element,omitempty"`
+	// Bitrate property to set on the element (e.g. `bitrate` for x264enc,
+	// `target-bitrate` for vp8enc/vp9enc).
+	Property *string `protobuf:"bytes,2,req,name=property" json:"property,omitempty"`
+	// Unit the property expects.
+	Unit          *GstreamerBitrateUnit `protobuf:"varint,3,req,name=unit,enum=livekit.proto.GstreamerBitrateUnit" json:"unit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GstreamerRateControl) Reset() {
+	*x = GstreamerRateControl{}
+	mi := &file_capture_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GstreamerRateControl) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GstreamerRateControl) ProtoMessage() {}
+
+func (x *GstreamerRateControl) ProtoReflect() protoreflect.Message {
+	mi := &file_capture_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GstreamerRateControl.ProtoReflect.Descriptor instead.
+func (*GstreamerRateControl) Descriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *GstreamerRateControl) GetElement() string {
+	if x != nil && x.Element != nil {
+		return *x.Element
+	}
+	return ""
+}
+
+func (x *GstreamerRateControl) GetProperty() string {
+	if x != nil && x.Property != nil {
+		return *x.Property
+	}
+	return ""
+}
+
+func (x *GstreamerRateControl) GetUnit() GstreamerBitrateUnit {
+	if x != nil && x.Unit != nil {
+		return *x.Unit
+	}
+	return GstreamerBitrateUnit_GSTREAMER_BITRATE_UNIT_BPS
+}
+
+// Encoded ingest from a GStreamer pipeline.
+type GstreamerVideoSourceConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// GStreamer launch description for the encoded producer pipeline.
+	// Must contain `appsink name=lk_appsink`, or leave exactly one encoded
+	// video source pad unlinked for the source to attach one to.
+	Pipeline *string `protobuf:"bytes,1,req,name=pipeline" json:"pipeline,omitempty"`
+	// Codec expected from the pipeline; inferred from pipeline caps when
+	// omitted.
+	Codec *VideoCodec `protobuf:"varint,2,opt,name=codec,enum=livekit.proto.VideoCodec" json:"codec,omitempty"`
+	// Encoded frame resolution. When omitted, it is discovered from the
+	// pipeline's negotiated caps; when set, the pipeline output is verified
+	// against it.
+	Resolution *VideoSourceResolution `protobuf:"bytes,3,opt,name=resolution" json:"resolution,omitempty"`
+	// Forwards WebRTC rate-control targets to an encoder element's bitrate
+	// property. Without this, the pipeline encodes at a fixed bitrate.
+	RateControl   *GstreamerRateControl `protobuf:"bytes,4,opt,name=rate_control,json=rateControl" json:"rate_control,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GstreamerVideoSourceConfig) Reset() {
+	*x = GstreamerVideoSourceConfig{}
+	mi := &file_capture_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GstreamerVideoSourceConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GstreamerVideoSourceConfig) ProtoMessage() {}
+
+func (x *GstreamerVideoSourceConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_capture_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GstreamerVideoSourceConfig.ProtoReflect.Descriptor instead.
+func (*GstreamerVideoSourceConfig) Descriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *GstreamerVideoSourceConfig) GetPipeline() string {
+	if x != nil && x.Pipeline != nil {
+		return *x.Pipeline
+	}
+	return ""
+}
+
+func (x *GstreamerVideoSourceConfig) GetCodec() VideoCodec {
+	if x != nil && x.Codec != nil {
+		return *x.Codec
+	}
+	return VideoCodec_VP8
+}
+
+func (x *GstreamerVideoSourceConfig) GetResolution() *VideoSourceResolution {
+	if x != nil {
+		return x.Resolution
+	}
+	return nil
+}
+
+func (x *GstreamerVideoSourceConfig) GetRateControl() *GstreamerRateControl {
+	if x != nil {
+		return x.RateControl
+	}
+	return nil
 }
 
 // Test pattern rendered on the GPU.
@@ -227,7 +491,7 @@ type PatternVideoSourceConfig struct {
 
 func (x *PatternVideoSourceConfig) Reset() {
 	*x = PatternVideoSourceConfig{}
-	mi := &file_capture_proto_msgTypes[0]
+	mi := &file_capture_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +503,7 @@ func (x *PatternVideoSourceConfig) String() string {
 func (*PatternVideoSourceConfig) ProtoMessage() {}
 
 func (x *PatternVideoSourceConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[0]
+	mi := &file_capture_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,7 +516,7 @@ func (x *PatternVideoSourceConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatternVideoSourceConfig.ProtoReflect.Descriptor instead.
 func (*PatternVideoSourceConfig) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{0}
+	return file_capture_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PatternVideoSourceConfig) GetResolution() *VideoSourceResolution {
@@ -290,7 +554,7 @@ type ClockVideoSourceConfig struct {
 
 func (x *ClockVideoSourceConfig) Reset() {
 	*x = ClockVideoSourceConfig{}
-	mi := &file_capture_proto_msgTypes[1]
+	mi := &file_capture_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -302,7 +566,7 @@ func (x *ClockVideoSourceConfig) String() string {
 func (*ClockVideoSourceConfig) ProtoMessage() {}
 
 func (x *ClockVideoSourceConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[1]
+	mi := &file_capture_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -315,7 +579,7 @@ func (x *ClockVideoSourceConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClockVideoSourceConfig.ProtoReflect.Descriptor instead.
 func (*ClockVideoSourceConfig) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{1}
+	return file_capture_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ClockVideoSourceConfig) GetResolution() *VideoSourceResolution {
@@ -352,7 +616,7 @@ type CaptureSourceInfo struct {
 
 func (x *CaptureSourceInfo) Reset() {
 	*x = CaptureSourceInfo{}
-	mi := &file_capture_proto_msgTypes[2]
+	mi := &file_capture_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -364,7 +628,7 @@ func (x *CaptureSourceInfo) String() string {
 func (*CaptureSourceInfo) ProtoMessage() {}
 
 func (x *CaptureSourceInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[2]
+	mi := &file_capture_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -377,7 +641,7 @@ func (x *CaptureSourceInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureSourceInfo.ProtoReflect.Descriptor instead.
 func (*CaptureSourceInfo) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{2}
+	return file_capture_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CaptureSourceInfo) GetKind() CaptureSourceKind {
@@ -425,7 +689,7 @@ type OwnedCaptureSource struct {
 
 func (x *OwnedCaptureSource) Reset() {
 	*x = OwnedCaptureSource{}
-	mi := &file_capture_proto_msgTypes[3]
+	mi := &file_capture_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -437,7 +701,7 @@ func (x *OwnedCaptureSource) String() string {
 func (*OwnedCaptureSource) ProtoMessage() {}
 
 func (x *OwnedCaptureSource) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[3]
+	mi := &file_capture_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -450,7 +714,7 @@ func (x *OwnedCaptureSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OwnedCaptureSource.ProtoReflect.Descriptor instead.
 func (*OwnedCaptureSource) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{3}
+	return file_capture_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *OwnedCaptureSource) GetHandle() *FfiOwnedHandle {
@@ -476,6 +740,7 @@ type NewCaptureSourceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Config:
 	//
+	//	*NewCaptureSourceRequest_Gstreamer
 	//	*NewCaptureSourceRequest_Pattern
 	//	*NewCaptureSourceRequest_Clock
 	Config         isNewCaptureSourceRequest_Config `protobuf_oneof:"config"`
@@ -486,7 +751,7 @@ type NewCaptureSourceRequest struct {
 
 func (x *NewCaptureSourceRequest) Reset() {
 	*x = NewCaptureSourceRequest{}
-	mi := &file_capture_proto_msgTypes[4]
+	mi := &file_capture_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -498,7 +763,7 @@ func (x *NewCaptureSourceRequest) String() string {
 func (*NewCaptureSourceRequest) ProtoMessage() {}
 
 func (x *NewCaptureSourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[4]
+	mi := &file_capture_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -511,12 +776,21 @@ func (x *NewCaptureSourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NewCaptureSourceRequest.ProtoReflect.Descriptor instead.
 func (*NewCaptureSourceRequest) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{4}
+	return file_capture_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *NewCaptureSourceRequest) GetConfig() isNewCaptureSourceRequest_Config {
 	if x != nil {
 		return x.Config
+	}
+	return nil
+}
+
+func (x *NewCaptureSourceRequest) GetGstreamer() *GstreamerVideoSourceConfig {
+	if x != nil {
+		if x, ok := x.Config.(*NewCaptureSourceRequest_Gstreamer); ok {
+			return x.Gstreamer
+		}
 	}
 	return nil
 }
@@ -550,6 +824,10 @@ type isNewCaptureSourceRequest_Config interface {
 	isNewCaptureSourceRequest_Config()
 }
 
+type NewCaptureSourceRequest_Gstreamer struct {
+	Gstreamer *GstreamerVideoSourceConfig `protobuf:"bytes,1,opt,name=gstreamer,oneof"`
+}
+
 type NewCaptureSourceRequest_Pattern struct {
 	Pattern *PatternVideoSourceConfig `protobuf:"bytes,2,opt,name=pattern,oneof"`
 }
@@ -557,6 +835,8 @@ type NewCaptureSourceRequest_Pattern struct {
 type NewCaptureSourceRequest_Clock struct {
 	Clock *ClockVideoSourceConfig `protobuf:"bytes,5,opt,name=clock,oneof"`
 }
+
+func (*NewCaptureSourceRequest_Gstreamer) isNewCaptureSourceRequest_Config() {}
 
 func (*NewCaptureSourceRequest_Pattern) isNewCaptureSourceRequest_Config() {}
 
@@ -571,7 +851,7 @@ type NewCaptureSourceResponse struct {
 
 func (x *NewCaptureSourceResponse) Reset() {
 	*x = NewCaptureSourceResponse{}
-	mi := &file_capture_proto_msgTypes[5]
+	mi := &file_capture_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -583,7 +863,7 @@ func (x *NewCaptureSourceResponse) String() string {
 func (*NewCaptureSourceResponse) ProtoMessage() {}
 
 func (x *NewCaptureSourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[5]
+	mi := &file_capture_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -596,7 +876,7 @@ func (x *NewCaptureSourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NewCaptureSourceResponse.ProtoReflect.Descriptor instead.
 func (*NewCaptureSourceResponse) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{5}
+	return file_capture_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *NewCaptureSourceResponse) GetAsyncId() uint64 {
@@ -620,7 +900,7 @@ type NewCaptureSourceCallback struct {
 
 func (x *NewCaptureSourceCallback) Reset() {
 	*x = NewCaptureSourceCallback{}
-	mi := &file_capture_proto_msgTypes[6]
+	mi := &file_capture_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -632,7 +912,7 @@ func (x *NewCaptureSourceCallback) String() string {
 func (*NewCaptureSourceCallback) ProtoMessage() {}
 
 func (x *NewCaptureSourceCallback) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[6]
+	mi := &file_capture_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -645,7 +925,7 @@ func (x *NewCaptureSourceCallback) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NewCaptureSourceCallback.ProtoReflect.Descriptor instead.
 func (*NewCaptureSourceCallback) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{6}
+	return file_capture_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *NewCaptureSourceCallback) GetAsyncId() uint64 {
@@ -706,7 +986,7 @@ type StartCaptureRequest struct {
 
 func (x *StartCaptureRequest) Reset() {
 	*x = StartCaptureRequest{}
-	mi := &file_capture_proto_msgTypes[7]
+	mi := &file_capture_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -718,7 +998,7 @@ func (x *StartCaptureRequest) String() string {
 func (*StartCaptureRequest) ProtoMessage() {}
 
 func (x *StartCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[7]
+	mi := &file_capture_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -731,7 +1011,7 @@ func (x *StartCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCaptureRequest.ProtoReflect.Descriptor instead.
 func (*StartCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{7}
+	return file_capture_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StartCaptureRequest) GetCaptureHandle() uint64 {
@@ -750,7 +1030,7 @@ type StartCaptureResponse struct {
 
 func (x *StartCaptureResponse) Reset() {
 	*x = StartCaptureResponse{}
-	mi := &file_capture_proto_msgTypes[8]
+	mi := &file_capture_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -762,7 +1042,7 @@ func (x *StartCaptureResponse) String() string {
 func (*StartCaptureResponse) ProtoMessage() {}
 
 func (x *StartCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[8]
+	mi := &file_capture_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -775,7 +1055,7 @@ func (x *StartCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCaptureResponse.ProtoReflect.Descriptor instead.
 func (*StartCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{8}
+	return file_capture_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StartCaptureResponse) GetError() string {
@@ -785,9 +1065,8 @@ func (x *StartCaptureResponse) GetError() string {
 	return ""
 }
 
-// Signal a running capture to stop after the frame in flight. The terminal
-// CaptureSourceEvent follows shortly. Stopping an already-finished capture
-// is a no-op.
+// Signal a running capture to stop after the frame in flight without waiting
+// for its thread to exit. Stopping an already-finished capture is a no-op.
 type StopCaptureRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CaptureHandle *uint64                `protobuf:"varint,1,req,name=capture_handle,json=captureHandle" json:"capture_handle,omitempty"`
@@ -797,7 +1076,7 @@ type StopCaptureRequest struct {
 
 func (x *StopCaptureRequest) Reset() {
 	*x = StopCaptureRequest{}
-	mi := &file_capture_proto_msgTypes[9]
+	mi := &file_capture_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -809,7 +1088,7 @@ func (x *StopCaptureRequest) String() string {
 func (*StopCaptureRequest) ProtoMessage() {}
 
 func (x *StopCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[9]
+	mi := &file_capture_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -822,7 +1101,7 @@ func (x *StopCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopCaptureRequest.ProtoReflect.Descriptor instead.
 func (*StopCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{9}
+	return file_capture_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *StopCaptureRequest) GetCaptureHandle() uint64 {
@@ -841,7 +1120,7 @@ type StopCaptureResponse struct {
 
 func (x *StopCaptureResponse) Reset() {
 	*x = StopCaptureResponse{}
-	mi := &file_capture_proto_msgTypes[10]
+	mi := &file_capture_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -853,7 +1132,7 @@ func (x *StopCaptureResponse) String() string {
 func (*StopCaptureResponse) ProtoMessage() {}
 
 func (x *StopCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[10]
+	mi := &file_capture_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -866,7 +1145,7 @@ func (x *StopCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopCaptureResponse.ProtoReflect.Descriptor instead.
 func (*StopCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{10}
+	return file_capture_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *StopCaptureResponse) GetError() string {
@@ -874,6 +1153,104 @@ func (x *StopCaptureResponse) GetError() string {
 		return *x.Error
 	}
 	return ""
+}
+
+// Consume a running capture and wait asynchronously for its pump thread to
+// exit. This does not signal the capture to stop.
+type JoinCaptureRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CaptureHandle  *uint64                `protobuf:"varint,1,req,name=capture_handle,json=captureHandle" json:"capture_handle,omitempty"`
+	RequestAsyncId *uint64                `protobuf:"varint,2,opt,name=request_async_id,json=requestAsyncId" json:"request_async_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *JoinCaptureRequest) Reset() {
+	*x = JoinCaptureRequest{}
+	mi := &file_capture_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JoinCaptureRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JoinCaptureRequest) ProtoMessage() {}
+
+func (x *JoinCaptureRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_capture_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JoinCaptureRequest.ProtoReflect.Descriptor instead.
+func (*JoinCaptureRequest) Descriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *JoinCaptureRequest) GetCaptureHandle() uint64 {
+	if x != nil && x.CaptureHandle != nil {
+		return *x.CaptureHandle
+	}
+	return 0
+}
+
+func (x *JoinCaptureRequest) GetRequestAsyncId() uint64 {
+	if x != nil && x.RequestAsyncId != nil {
+		return *x.RequestAsyncId
+	}
+	return 0
+}
+
+type JoinCaptureResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AsyncId       *uint64                `protobuf:"varint,1,req,name=async_id,json=asyncId" json:"async_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JoinCaptureResponse) Reset() {
+	*x = JoinCaptureResponse{}
+	mi := &file_capture_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JoinCaptureResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JoinCaptureResponse) ProtoMessage() {}
+
+func (x *JoinCaptureResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_capture_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JoinCaptureResponse.ProtoReflect.Descriptor instead.
+func (*JoinCaptureResponse) Descriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *JoinCaptureResponse) GetAsyncId() uint64 {
+	if x != nil && x.AsyncId != nil {
+		return *x.AsyncId
+	}
+	return 0
 }
 
 type CaptureFinished struct {
@@ -886,7 +1263,7 @@ type CaptureFinished struct {
 
 func (x *CaptureFinished) Reset() {
 	*x = CaptureFinished{}
-	mi := &file_capture_proto_msgTypes[11]
+	mi := &file_capture_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -898,7 +1275,7 @@ func (x *CaptureFinished) String() string {
 func (*CaptureFinished) ProtoMessage() {}
 
 func (x *CaptureFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[11]
+	mi := &file_capture_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -911,7 +1288,7 @@ func (x *CaptureFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureFinished.ProtoReflect.Descriptor instead.
 func (*CaptureFinished) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{11}
+	return file_capture_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CaptureFinished) GetFramesCaptured() uint64 {
@@ -931,13 +1308,14 @@ func (x *CaptureFinished) GetExit() CaptureExit {
 type CaptureError struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Error         *string                `protobuf:"bytes,1,req,name=error" json:"error,omitempty"`
+	Kind          *CaptureErrorKind      `protobuf:"varint,2,req,name=kind,enum=livekit.proto.CaptureErrorKind" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CaptureError) Reset() {
 	*x = CaptureError{}
-	mi := &file_capture_proto_msgTypes[12]
+	mi := &file_capture_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -949,7 +1327,7 @@ func (x *CaptureError) String() string {
 func (*CaptureError) ProtoMessage() {}
 
 func (x *CaptureError) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[12]
+	mi := &file_capture_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -962,7 +1340,7 @@ func (x *CaptureError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureError.ProtoReflect.Descriptor instead.
 func (*CaptureError) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{12}
+	return file_capture_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CaptureError) GetError() string {
@@ -972,35 +1350,41 @@ func (x *CaptureError) GetError() string {
 	return ""
 }
 
-// Delivered exactly once when a started capture ends, regardless of why
-// (stop request, end of stream, or failure).
-type CaptureSourceEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CaptureHandle *uint64                `protobuf:"varint,1,req,name=capture_handle,json=captureHandle" json:"capture_handle,omitempty"`
+func (x *CaptureError) GetKind() CaptureErrorKind {
+	if x != nil && x.Kind != nil {
+		return *x.Kind
+	}
+	return CaptureErrorKind_CAPTURE_ERROR_KIND_SOURCE
+}
+
+// Completes JoinCaptureRequest with the pump's terminal result.
+type JoinCaptureCallback struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AsyncId *uint64                `protobuf:"varint,1,req,name=async_id,json=asyncId" json:"async_id,omitempty"`
 	// Types that are valid to be assigned to Message:
 	//
-	//	*CaptureSourceEvent_Finished
-	//	*CaptureSourceEvent_Error
-	Message       isCaptureSourceEvent_Message `protobuf_oneof:"message"`
+	//	*JoinCaptureCallback_Finished
+	//	*JoinCaptureCallback_Error
+	Message       isJoinCaptureCallback_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CaptureSourceEvent) Reset() {
-	*x = CaptureSourceEvent{}
-	mi := &file_capture_proto_msgTypes[13]
+func (x *JoinCaptureCallback) Reset() {
+	*x = JoinCaptureCallback{}
+	mi := &file_capture_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CaptureSourceEvent) String() string {
+func (x *JoinCaptureCallback) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CaptureSourceEvent) ProtoMessage() {}
+func (*JoinCaptureCallback) ProtoMessage() {}
 
-func (x *CaptureSourceEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_capture_proto_msgTypes[13]
+func (x *JoinCaptureCallback) ProtoReflect() protoreflect.Message {
+	mi := &file_capture_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1011,65 +1395,76 @@ func (x *CaptureSourceEvent) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CaptureSourceEvent.ProtoReflect.Descriptor instead.
-func (*CaptureSourceEvent) Descriptor() ([]byte, []int) {
-	return file_capture_proto_rawDescGZIP(), []int{13}
+// Deprecated: Use JoinCaptureCallback.ProtoReflect.Descriptor instead.
+func (*JoinCaptureCallback) Descriptor() ([]byte, []int) {
+	return file_capture_proto_rawDescGZIP(), []int{17}
 }
 
-func (x *CaptureSourceEvent) GetCaptureHandle() uint64 {
-	if x != nil && x.CaptureHandle != nil {
-		return *x.CaptureHandle
+func (x *JoinCaptureCallback) GetAsyncId() uint64 {
+	if x != nil && x.AsyncId != nil {
+		return *x.AsyncId
 	}
 	return 0
 }
 
-func (x *CaptureSourceEvent) GetMessage() isCaptureSourceEvent_Message {
+func (x *JoinCaptureCallback) GetMessage() isJoinCaptureCallback_Message {
 	if x != nil {
 		return x.Message
 	}
 	return nil
 }
 
-func (x *CaptureSourceEvent) GetFinished() *CaptureFinished {
+func (x *JoinCaptureCallback) GetFinished() *CaptureFinished {
 	if x != nil {
-		if x, ok := x.Message.(*CaptureSourceEvent_Finished); ok {
+		if x, ok := x.Message.(*JoinCaptureCallback_Finished); ok {
 			return x.Finished
 		}
 	}
 	return nil
 }
 
-func (x *CaptureSourceEvent) GetError() *CaptureError {
+func (x *JoinCaptureCallback) GetError() *CaptureError {
 	if x != nil {
-		if x, ok := x.Message.(*CaptureSourceEvent_Error); ok {
+		if x, ok := x.Message.(*JoinCaptureCallback_Error); ok {
 			return x.Error
 		}
 	}
 	return nil
 }
 
-type isCaptureSourceEvent_Message interface {
-	isCaptureSourceEvent_Message()
+type isJoinCaptureCallback_Message interface {
+	isJoinCaptureCallback_Message()
 }
 
-type CaptureSourceEvent_Finished struct {
+type JoinCaptureCallback_Finished struct {
 	Finished *CaptureFinished `protobuf:"bytes,2,opt,name=finished,oneof"`
 }
 
-type CaptureSourceEvent_Error struct {
+type JoinCaptureCallback_Error struct {
 	Error *CaptureError `protobuf:"bytes,3,opt,name=error,oneof"`
 }
 
-func (*CaptureSourceEvent_Finished) isCaptureSourceEvent_Message() {}
+func (*JoinCaptureCallback_Finished) isJoinCaptureCallback_Message() {}
 
-func (*CaptureSourceEvent_Error) isCaptureSourceEvent_Message() {}
+func (*JoinCaptureCallback_Error) isJoinCaptureCallback_Message() {}
 
 var File_capture_proto protoreflect.FileDescriptor
 
 const file_capture_proto_rawDesc = "" +
 	"\n" +
 	"\rcapture.proto\x12\rlivekit.proto\x1a\fhandle.proto\x1a\n" +
-	"room.proto\x1a\x11video_frame.proto\"\xb7\x01\n" +
+	"room.proto\x1a\x11video_frame.proto\"\x85\x01\n" +
+	"\x14GstreamerRateControl\x12\x18\n" +
+	"\aelement\x18\x01 \x02(\tR\aelement\x12\x1a\n" +
+	"\bproperty\x18\x02 \x02(\tR\bproperty\x127\n" +
+	"\x04unit\x18\x03 \x02(\x0e2#.livekit.proto.GstreamerBitrateUnitR\x04unit\"\xf7\x01\n" +
+	"\x1aGstreamerVideoSourceConfig\x12\x1a\n" +
+	"\bpipeline\x18\x01 \x02(\tR\bpipeline\x12/\n" +
+	"\x05codec\x18\x02 \x01(\x0e2\x19.livekit.proto.VideoCodecR\x05codec\x12D\n" +
+	"\n" +
+	"resolution\x18\x03 \x01(\v2$.livekit.proto.VideoSourceResolutionR\n" +
+	"resolution\x12F\n" +
+	"\frate_control\x18\x04 \x01(\v2#.livekit.proto.GstreamerRateControlR\vrateControl\"\xb7\x01\n" +
 	"\x18PatternVideoSourceConfig\x12D\n" +
 	"\n" +
 	"resolution\x18\x01 \x02(\v2$.livekit.proto.VideoSourceResolutionR\n" +
@@ -1091,8 +1486,9 @@ const file_capture_proto_rawDesc = "" +
 	"\fvideo_source\x18\x05 \x02(\v2\x1f.livekit.proto.OwnedVideoSourceR\vvideoSource\"\x81\x01\n" +
 	"\x12OwnedCaptureSource\x125\n" +
 	"\x06handle\x18\x01 \x02(\v2\x1d.livekit.proto.FfiOwnedHandleR\x06handle\x124\n" +
-	"\x04info\x18\x02 \x02(\v2 .livekit.proto.CaptureSourceInfoR\x04info\"\xd1\x01\n" +
-	"\x17NewCaptureSourceRequest\x12C\n" +
+	"\x04info\x18\x02 \x02(\v2 .livekit.proto.CaptureSourceInfoR\x04info\"\x9c\x02\n" +
+	"\x17NewCaptureSourceRequest\x12I\n" +
+	"\tgstreamer\x18\x01 \x01(\v2).livekit.proto.GstreamerVideoSourceConfigH\x00R\tgstreamer\x12C\n" +
 	"\apattern\x18\x02 \x01(\v2'.livekit.proto.PatternVideoSourceConfigH\x00R\apattern\x12=\n" +
 	"\x05clock\x18\x05 \x01(\v2%.livekit.proto.ClockVideoSourceConfigH\x00R\x05clock\x12(\n" +
 	"\x10request_async_id\x18\x03 \x01(\x04R\x0erequestAsyncIdB\b\n" +
@@ -1111,17 +1507,26 @@ const file_capture_proto_rawDesc = "" +
 	"\x12StopCaptureRequest\x12%\n" +
 	"\x0ecapture_handle\x18\x01 \x02(\x04R\rcaptureHandle\"+\n" +
 	"\x13StopCaptureResponse\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"j\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\"e\n" +
+	"\x12JoinCaptureRequest\x12%\n" +
+	"\x0ecapture_handle\x18\x01 \x02(\x04R\rcaptureHandle\x12(\n" +
+	"\x10request_async_id\x18\x02 \x01(\x04R\x0erequestAsyncId\"0\n" +
+	"\x13JoinCaptureResponse\x12\x19\n" +
+	"\basync_id\x18\x01 \x02(\x04R\aasyncId\"j\n" +
 	"\x0fCaptureFinished\x12'\n" +
 	"\x0fframes_captured\x18\x01 \x02(\x04R\x0eframesCaptured\x12.\n" +
-	"\x04exit\x18\x02 \x02(\x0e2\x1a.livekit.proto.CaptureExitR\x04exit\"$\n" +
+	"\x04exit\x18\x02 \x02(\x0e2\x1a.livekit.proto.CaptureExitR\x04exit\"Y\n" +
 	"\fCaptureError\x12\x14\n" +
-	"\x05error\x18\x01 \x02(\tR\x05error\"\xb9\x01\n" +
-	"\x12CaptureSourceEvent\x12%\n" +
-	"\x0ecapture_handle\x18\x01 \x02(\x04R\rcaptureHandle\x12<\n" +
+	"\x05error\x18\x01 \x02(\tR\x05error\x123\n" +
+	"\x04kind\x18\x02 \x02(\x0e2\x1f.livekit.proto.CaptureErrorKindR\x04kind\"\xae\x01\n" +
+	"\x13JoinCaptureCallback\x12\x19\n" +
+	"\basync_id\x18\x01 \x02(\x04R\aasyncId\x12<\n" +
 	"\bfinished\x18\x02 \x01(\v2\x1e.livekit.proto.CaptureFinishedH\x00R\bfinished\x123\n" +
 	"\x05error\x18\x03 \x01(\v2\x1b.livekit.proto.CaptureErrorH\x00R\x05errorB\t\n" +
-	"\amessage*1\n" +
+	"\amessage*W\n" +
+	"\x14GstreamerBitrateUnit\x12\x1e\n" +
+	"\x1aGSTREAMER_BITRATE_UNIT_BPS\x10\x00\x12\x1f\n" +
+	"\x1bGSTREAMER_BITRATE_UNIT_KBPS\x10\x01*1\n" +
 	"\aPattern\x12\x14\n" +
 	"\x10PATTERN_GRADIENT\x10\x00\x12\x10\n" +
 	"\fPATTERN_LOGO\x10\x01*I\n" +
@@ -1130,7 +1535,11 @@ const file_capture_proto_rawDesc = "" +
 	"\x16CAPTURE_SOURCE_ENCODED\x10\x01*G\n" +
 	"\vCaptureExit\x12\x18\n" +
 	"\x14CAPTURE_EXIT_STOPPED\x10\x00\x12\x1e\n" +
-	"\x1aCAPTURE_EXIT_END_OF_STREAM\x10\x01B\x10\xaa\x02\rLiveKit.Proto"
+	"\x1aCAPTURE_EXIT_END_OF_STREAM\x10\x01*n\n" +
+	"\x10CaptureErrorKind\x12\x1d\n" +
+	"\x19CAPTURE_ERROR_KIND_SOURCE\x10\x00\x12\x1a\n" +
+	"\x16CAPTURE_ERROR_KIND_RTC\x10\x01\x12\x1f\n" +
+	"\x1bCAPTURE_ERROR_KIND_PANICKED\x10\x02B\x10\xaa\x02\rLiveKit.Proto"
 
 var (
 	file_capture_proto_rawDescOnce sync.Once
@@ -1144,54 +1553,66 @@ func file_capture_proto_rawDescGZIP() []byte {
 	return file_capture_proto_rawDescData
 }
 
-var file_capture_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_capture_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_capture_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_capture_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_capture_proto_goTypes = []any{
-	(Pattern)(0),                     // 0: livekit.proto.Pattern
-	(CaptureSourceKind)(0),           // 1: livekit.proto.CaptureSourceKind
-	(CaptureExit)(0),                 // 2: livekit.proto.CaptureExit
-	(*PatternVideoSourceConfig)(nil), // 3: livekit.proto.PatternVideoSourceConfig
-	(*ClockVideoSourceConfig)(nil),   // 4: livekit.proto.ClockVideoSourceConfig
-	(*CaptureSourceInfo)(nil),        // 5: livekit.proto.CaptureSourceInfo
-	(*OwnedCaptureSource)(nil),       // 6: livekit.proto.OwnedCaptureSource
-	(*NewCaptureSourceRequest)(nil),  // 7: livekit.proto.NewCaptureSourceRequest
-	(*NewCaptureSourceResponse)(nil), // 8: livekit.proto.NewCaptureSourceResponse
-	(*NewCaptureSourceCallback)(nil), // 9: livekit.proto.NewCaptureSourceCallback
-	(*StartCaptureRequest)(nil),      // 10: livekit.proto.StartCaptureRequest
-	(*StartCaptureResponse)(nil),     // 11: livekit.proto.StartCaptureResponse
-	(*StopCaptureRequest)(nil),       // 12: livekit.proto.StopCaptureRequest
-	(*StopCaptureResponse)(nil),      // 13: livekit.proto.StopCaptureResponse
-	(*CaptureFinished)(nil),          // 14: livekit.proto.CaptureFinished
-	(*CaptureError)(nil),             // 15: livekit.proto.CaptureError
-	(*CaptureSourceEvent)(nil),       // 16: livekit.proto.CaptureSourceEvent
-	(*VideoSourceResolution)(nil),    // 17: livekit.proto.VideoSourceResolution
-	(VideoCodec)(0),                  // 18: livekit.proto.VideoCodec
-	(*TrackPublishOptions)(nil),      // 19: livekit.proto.TrackPublishOptions
-	(*OwnedVideoSource)(nil),         // 20: livekit.proto.OwnedVideoSource
-	(*FfiOwnedHandle)(nil),           // 21: livekit.proto.FfiOwnedHandle
+	(GstreamerBitrateUnit)(0),          // 0: livekit.proto.GstreamerBitrateUnit
+	(Pattern)(0),                       // 1: livekit.proto.Pattern
+	(CaptureSourceKind)(0),             // 2: livekit.proto.CaptureSourceKind
+	(CaptureExit)(0),                   // 3: livekit.proto.CaptureExit
+	(CaptureErrorKind)(0),              // 4: livekit.proto.CaptureErrorKind
+	(*GstreamerRateControl)(nil),       // 5: livekit.proto.GstreamerRateControl
+	(*GstreamerVideoSourceConfig)(nil), // 6: livekit.proto.GstreamerVideoSourceConfig
+	(*PatternVideoSourceConfig)(nil),   // 7: livekit.proto.PatternVideoSourceConfig
+	(*ClockVideoSourceConfig)(nil),     // 8: livekit.proto.ClockVideoSourceConfig
+	(*CaptureSourceInfo)(nil),          // 9: livekit.proto.CaptureSourceInfo
+	(*OwnedCaptureSource)(nil),         // 10: livekit.proto.OwnedCaptureSource
+	(*NewCaptureSourceRequest)(nil),    // 11: livekit.proto.NewCaptureSourceRequest
+	(*NewCaptureSourceResponse)(nil),   // 12: livekit.proto.NewCaptureSourceResponse
+	(*NewCaptureSourceCallback)(nil),   // 13: livekit.proto.NewCaptureSourceCallback
+	(*StartCaptureRequest)(nil),        // 14: livekit.proto.StartCaptureRequest
+	(*StartCaptureResponse)(nil),       // 15: livekit.proto.StartCaptureResponse
+	(*StopCaptureRequest)(nil),         // 16: livekit.proto.StopCaptureRequest
+	(*StopCaptureResponse)(nil),        // 17: livekit.proto.StopCaptureResponse
+	(*JoinCaptureRequest)(nil),         // 18: livekit.proto.JoinCaptureRequest
+	(*JoinCaptureResponse)(nil),        // 19: livekit.proto.JoinCaptureResponse
+	(*CaptureFinished)(nil),            // 20: livekit.proto.CaptureFinished
+	(*CaptureError)(nil),               // 21: livekit.proto.CaptureError
+	(*JoinCaptureCallback)(nil),        // 22: livekit.proto.JoinCaptureCallback
+	(VideoCodec)(0),                    // 23: livekit.proto.VideoCodec
+	(*VideoSourceResolution)(nil),      // 24: livekit.proto.VideoSourceResolution
+	(*TrackPublishOptions)(nil),        // 25: livekit.proto.TrackPublishOptions
+	(*OwnedVideoSource)(nil),           // 26: livekit.proto.OwnedVideoSource
+	(*FfiOwnedHandle)(nil),             // 27: livekit.proto.FfiOwnedHandle
 }
 var file_capture_proto_depIdxs = []int32{
-	17, // 0: livekit.proto.PatternVideoSourceConfig.resolution:type_name -> livekit.proto.VideoSourceResolution
-	0,  // 1: livekit.proto.PatternVideoSourceConfig.pattern:type_name -> livekit.proto.Pattern
-	17, // 2: livekit.proto.ClockVideoSourceConfig.resolution:type_name -> livekit.proto.VideoSourceResolution
-	1,  // 3: livekit.proto.CaptureSourceInfo.kind:type_name -> livekit.proto.CaptureSourceKind
-	17, // 4: livekit.proto.CaptureSourceInfo.resolution:type_name -> livekit.proto.VideoSourceResolution
-	18, // 5: livekit.proto.CaptureSourceInfo.codec:type_name -> livekit.proto.VideoCodec
-	19, // 6: livekit.proto.CaptureSourceInfo.recommended_publish_options:type_name -> livekit.proto.TrackPublishOptions
-	20, // 7: livekit.proto.CaptureSourceInfo.video_source:type_name -> livekit.proto.OwnedVideoSource
-	21, // 8: livekit.proto.OwnedCaptureSource.handle:type_name -> livekit.proto.FfiOwnedHandle
-	5,  // 9: livekit.proto.OwnedCaptureSource.info:type_name -> livekit.proto.CaptureSourceInfo
-	3,  // 10: livekit.proto.NewCaptureSourceRequest.pattern:type_name -> livekit.proto.PatternVideoSourceConfig
-	4,  // 11: livekit.proto.NewCaptureSourceRequest.clock:type_name -> livekit.proto.ClockVideoSourceConfig
-	6,  // 12: livekit.proto.NewCaptureSourceCallback.source:type_name -> livekit.proto.OwnedCaptureSource
-	2,  // 13: livekit.proto.CaptureFinished.exit:type_name -> livekit.proto.CaptureExit
-	14, // 14: livekit.proto.CaptureSourceEvent.finished:type_name -> livekit.proto.CaptureFinished
-	15, // 15: livekit.proto.CaptureSourceEvent.error:type_name -> livekit.proto.CaptureError
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	0,  // 0: livekit.proto.GstreamerRateControl.unit:type_name -> livekit.proto.GstreamerBitrateUnit
+	23, // 1: livekit.proto.GstreamerVideoSourceConfig.codec:type_name -> livekit.proto.VideoCodec
+	24, // 2: livekit.proto.GstreamerVideoSourceConfig.resolution:type_name -> livekit.proto.VideoSourceResolution
+	5,  // 3: livekit.proto.GstreamerVideoSourceConfig.rate_control:type_name -> livekit.proto.GstreamerRateControl
+	24, // 4: livekit.proto.PatternVideoSourceConfig.resolution:type_name -> livekit.proto.VideoSourceResolution
+	1,  // 5: livekit.proto.PatternVideoSourceConfig.pattern:type_name -> livekit.proto.Pattern
+	24, // 6: livekit.proto.ClockVideoSourceConfig.resolution:type_name -> livekit.proto.VideoSourceResolution
+	2,  // 7: livekit.proto.CaptureSourceInfo.kind:type_name -> livekit.proto.CaptureSourceKind
+	24, // 8: livekit.proto.CaptureSourceInfo.resolution:type_name -> livekit.proto.VideoSourceResolution
+	23, // 9: livekit.proto.CaptureSourceInfo.codec:type_name -> livekit.proto.VideoCodec
+	25, // 10: livekit.proto.CaptureSourceInfo.recommended_publish_options:type_name -> livekit.proto.TrackPublishOptions
+	26, // 11: livekit.proto.CaptureSourceInfo.video_source:type_name -> livekit.proto.OwnedVideoSource
+	27, // 12: livekit.proto.OwnedCaptureSource.handle:type_name -> livekit.proto.FfiOwnedHandle
+	9,  // 13: livekit.proto.OwnedCaptureSource.info:type_name -> livekit.proto.CaptureSourceInfo
+	6,  // 14: livekit.proto.NewCaptureSourceRequest.gstreamer:type_name -> livekit.proto.GstreamerVideoSourceConfig
+	7,  // 15: livekit.proto.NewCaptureSourceRequest.pattern:type_name -> livekit.proto.PatternVideoSourceConfig
+	8,  // 16: livekit.proto.NewCaptureSourceRequest.clock:type_name -> livekit.proto.ClockVideoSourceConfig
+	10, // 17: livekit.proto.NewCaptureSourceCallback.source:type_name -> livekit.proto.OwnedCaptureSource
+	3,  // 18: livekit.proto.CaptureFinished.exit:type_name -> livekit.proto.CaptureExit
+	4,  // 19: livekit.proto.CaptureError.kind:type_name -> livekit.proto.CaptureErrorKind
+	20, // 20: livekit.proto.JoinCaptureCallback.finished:type_name -> livekit.proto.CaptureFinished
+	21, // 21: livekit.proto.JoinCaptureCallback.error:type_name -> livekit.proto.CaptureError
+	22, // [22:22] is the sub-list for method output_type
+	22, // [22:22] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_capture_proto_init() }
@@ -1202,25 +1623,26 @@ func file_capture_proto_init() {
 	file_handle_proto_init()
 	file_room_proto_init()
 	file_video_frame_proto_init()
-	file_capture_proto_msgTypes[4].OneofWrappers = []any{
+	file_capture_proto_msgTypes[6].OneofWrappers = []any{
+		(*NewCaptureSourceRequest_Gstreamer)(nil),
 		(*NewCaptureSourceRequest_Pattern)(nil),
 		(*NewCaptureSourceRequest_Clock)(nil),
 	}
-	file_capture_proto_msgTypes[6].OneofWrappers = []any{
+	file_capture_proto_msgTypes[8].OneofWrappers = []any{
 		(*NewCaptureSourceCallback_Error)(nil),
 		(*NewCaptureSourceCallback_Source)(nil),
 	}
-	file_capture_proto_msgTypes[13].OneofWrappers = []any{
-		(*CaptureSourceEvent_Finished)(nil),
-		(*CaptureSourceEvent_Error)(nil),
+	file_capture_proto_msgTypes[17].OneofWrappers = []any{
+		(*JoinCaptureCallback_Finished)(nil),
+		(*JoinCaptureCallback_Error)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_capture_proto_rawDesc), len(file_capture_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   14,
+			NumEnums:      5,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

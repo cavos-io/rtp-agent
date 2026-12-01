@@ -1179,6 +1179,7 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 					s.errCh <- err
 					return
 				}
+				s.markDone(nil)
 				if pending != nil {
 					pending = cloneSynthesizedAudio(pending)
 					pending.IsFinal = true
@@ -1190,13 +1191,13 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 						return
 					}
 				}
-				s.markDone(nil)
 				s.errCh <- io.EOF
 				return
 			}
 			if outputSent {
 				s.adapter.markUnavailable(s.activeIndex)
 				_ = stream.Close()
+				s.markDone(nil)
 				if pending != nil {
 					pending = cloneSynthesizedAudio(pending)
 					pending.IsFinal = true
@@ -1207,7 +1208,6 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 						return
 					}
 				}
-				s.markDone(nil)
 				s.errCh <- io.EOF
 				return
 			}
@@ -1248,6 +1248,7 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 		if err != nil {
 			if outputSent {
 				_ = stream.Close()
+				s.markDone(nil)
 				if pending != nil {
 					pending = cloneSynthesizedAudio(pending)
 					pending.IsFinal = true
@@ -1258,7 +1259,6 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 						return
 					}
 				}
-				s.markDone(nil)
 				s.errCh <- io.EOF
 				return
 			}
@@ -1334,6 +1334,7 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 			ev.SegmentID = s.segmentID
 			ev.IsFinal = true
 			s.emitMetrics(ev)
+			s.markDone(nil)
 			select {
 			case s.eventCh <- ev:
 				outputSent = true
@@ -1341,7 +1342,6 @@ func (s *fallbackSynthesizeStream) monitorStream() {
 				return
 			}
 			_ = stream.Close()
-			s.markDone(nil)
 			s.errCh <- io.EOF
 			return
 		}

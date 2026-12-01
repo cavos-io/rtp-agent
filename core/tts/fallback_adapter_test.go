@@ -1744,8 +1744,9 @@ func TestFallbackSynthesizeStreamFallsBackWhenNormalizationFailsBeforeAudio(t *t
 	if audio.Frame.SampleRate != 32000 {
 		t.Fatalf("SampleRate = %d, want fallback adapter rate", audio.Frame.SampleRate)
 	}
-	if primary.streamCalls != 1 {
-		t.Fatalf("primary stream calls = %d, want 1", primary.streamCalls)
+	adapter.recoveryWG.Wait()
+	if primary.streamCalls != 2 {
+		t.Fatalf("primary stream calls = %d, want initial failure plus recovery probe", primary.streamCalls)
 	}
 	if fallback.streamCalls != 1 {
 		t.Fatalf("fallback stream calls = %d, want 1", fallback.streamCalls)

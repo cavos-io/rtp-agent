@@ -196,6 +196,7 @@ type FfiRequest struct {
 	//	*FfiRequest_NewCaptureSource
 	//	*FfiRequest_StartCapture
 	//	*FfiRequest_StopCapture
+	//	*FfiRequest_JoinCapture
 	Message       isFfiRequest_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1048,6 +1049,15 @@ func (x *FfiRequest) GetStopCapture() *StopCaptureRequest {
 	return nil
 }
 
+func (x *FfiRequest) GetJoinCapture() *JoinCaptureRequest {
+	if x != nil {
+		if x, ok := x.Message.(*FfiRequest_JoinCapture); ok {
+			return x.JoinCapture
+		}
+	}
+	return nil
+}
+
 type isFfiRequest_Message interface {
 	isFfiRequest_Message()
 }
@@ -1430,6 +1440,10 @@ type FfiRequest_StopCapture struct {
 	StopCapture *StopCaptureRequest `protobuf:"bytes,90,opt,name=stop_capture,json=stopCapture,oneof"`
 }
 
+type FfiRequest_JoinCapture struct {
+	JoinCapture *JoinCaptureRequest `protobuf:"bytes,92,opt,name=join_capture,json=joinCapture,oneof"`
+}
+
 func (*FfiRequest_Dispose) isFfiRequest_Message() {}
 
 func (*FfiRequest_Connect) isFfiRequest_Message() {}
@@ -1610,6 +1624,8 @@ func (*FfiRequest_StartCapture) isFfiRequest_Message() {}
 
 func (*FfiRequest_StopCapture) isFfiRequest_Message() {}
 
+func (*FfiRequest_JoinCapture) isFfiRequest_Message() {}
+
 // This is the output of livekit_ffi_request function.
 type FfiResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1704,6 +1720,7 @@ type FfiResponse struct {
 	//	*FfiResponse_NewCaptureSource
 	//	*FfiResponse_StartCapture
 	//	*FfiResponse_StopCapture
+	//	*FfiResponse_JoinCapture
 	Message       isFfiResponse_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2547,6 +2564,15 @@ func (x *FfiResponse) GetStopCapture() *StopCaptureResponse {
 	return nil
 }
 
+func (x *FfiResponse) GetJoinCapture() *JoinCaptureResponse {
+	if x != nil {
+		if x, ok := x.Message.(*FfiResponse_JoinCapture); ok {
+			return x.JoinCapture
+		}
+	}
+	return nil
+}
+
 type isFfiResponse_Message interface {
 	isFfiResponse_Message()
 }
@@ -2925,6 +2951,10 @@ type FfiResponse_StopCapture struct {
 	StopCapture *StopCaptureResponse `protobuf:"bytes,90,opt,name=stop_capture,json=stopCapture,oneof"`
 }
 
+type FfiResponse_JoinCapture struct {
+	JoinCapture *JoinCaptureResponse `protobuf:"bytes,92,opt,name=join_capture,json=joinCapture,oneof"`
+}
+
 func (*FfiResponse_Dispose) isFfiResponse_Message() {}
 
 func (*FfiResponse_Connect) isFfiResponse_Message() {}
@@ -3103,6 +3133,8 @@ func (*FfiResponse_StartCapture) isFfiResponse_Message() {}
 
 func (*FfiResponse_StopCapture) isFfiResponse_Message() {}
 
+func (*FfiResponse_JoinCapture) isFfiResponse_Message() {}
+
 // To minimize complexity, participant events are not included in the protocol.
 // It is easily deducible from the room events and it turned out that is is easier to implement
 // on the ffi client side.
@@ -3156,7 +3188,7 @@ type FfiEvent struct {
 	//	*FfiEvent_DefineSchema
 	//	*FfiEvent_GetSchema
 	//	*FfiEvent_NewCaptureSource
-	//	*FfiEvent_CaptureSourceEvent
+	//	*FfiEvent_JoinCapture
 	Message       isFfiEvent_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3613,10 +3645,10 @@ func (x *FfiEvent) GetNewCaptureSource() *NewCaptureSourceCallback {
 	return nil
 }
 
-func (x *FfiEvent) GetCaptureSourceEvent() *CaptureSourceEvent {
+func (x *FfiEvent) GetJoinCapture() *JoinCaptureCallback {
 	if x != nil {
-		if x, ok := x.Message.(*FfiEvent_CaptureSourceEvent); ok {
-			return x.CaptureSourceEvent
+		if x, ok := x.Message.(*FfiEvent_JoinCapture); ok {
+			return x.JoinCapture
 		}
 	}
 	return nil
@@ -3816,8 +3848,8 @@ type FfiEvent_NewCaptureSource struct {
 	NewCaptureSource *NewCaptureSourceCallback `protobuf:"bytes,47,opt,name=new_capture_source,json=newCaptureSource,oneof"`
 }
 
-type FfiEvent_CaptureSourceEvent struct {
-	CaptureSourceEvent *CaptureSourceEvent `protobuf:"bytes,48,opt,name=capture_source_event,json=captureSourceEvent,oneof"`
+type FfiEvent_JoinCapture struct {
+	JoinCapture *JoinCaptureCallback `protobuf:"bytes,49,opt,name=join_capture,json=joinCapture,oneof"`
 }
 
 func (*FfiEvent_RoomEvent) isFfiEvent_Message() {}
@@ -3912,7 +3944,7 @@ func (*FfiEvent_GetSchema) isFfiEvent_Message() {}
 
 func (*FfiEvent_NewCaptureSource) isFfiEvent_Message() {}
 
-func (*FfiEvent_CaptureSourceEvent) isFfiEvent_Message() {}
+func (*FfiEvent_JoinCapture) isFfiEvent_Message() {}
 
 // Stop all rooms synchronously (Do we need async here?).
 // e.g: This is used for the Unity Editor after each assemblies reload.
@@ -4227,7 +4259,7 @@ const file_ffi_proto_rawDesc = "" +
 	"\n" +
 	"\tffi.proto\x12\rlivekit.proto\x1a\x11audio_frame.proto\x1a\x11data_stream.proto\x1a\x10data_track.proto\x1a\rcapture.proto\x1a\n" +
 	"e2ee.proto\x1a\n" +
-	"room.proto\x1a\trpc.proto\x1a\vtrack.proto\x1a\x17track_publication.proto\x1a\x11video_frame.proto\"\xbb@\n" +
+	"room.proto\x1a\trpc.proto\x1a\vtrack.proto\x1a\x17track_publication.proto\x1a\x11video_frame.proto\"\x83A\n" +
 	"\n" +
 	"FfiRequest\x129\n" +
 	"\adispose\x18\x02 \x01(\v2\x1d.livekit.proto.DisposeRequestH\x00R\adispose\x129\n" +
@@ -4325,8 +4357,9 @@ const file_ffi_proto_rawDesc = "" +
 	"\x14ready_for_room_event\x18S \x01(\v2'.livekit.proto.ReadyForRoomEventRequestH\x00R\x11readyForRoomEvent\x12V\n" +
 	"\x12new_capture_source\x18[ \x01(\v2&.livekit.proto.NewCaptureSourceRequestH\x00R\x10newCaptureSource\x12I\n" +
 	"\rstart_capture\x18Y \x01(\v2\".livekit.proto.StartCaptureRequestH\x00R\fstartCapture\x12F\n" +
-	"\fstop_capture\x18Z \x01(\v2!.livekit.proto.StopCaptureRequestH\x00R\vstopCaptureB\t\n" +
-	"\amessage\"\xc0@\n" +
+	"\fstop_capture\x18Z \x01(\v2!.livekit.proto.StopCaptureRequestH\x00R\vstopCapture\x12F\n" +
+	"\fjoin_capture\x18\\ \x01(\v2!.livekit.proto.JoinCaptureRequestH\x00R\vjoinCaptureB\t\n" +
+	"\amessage\"\x89A\n" +
 	"\vFfiResponse\x12:\n" +
 	"\adispose\x18\x02 \x01(\v2\x1e.livekit.proto.DisposeResponseH\x00R\adispose\x12:\n" +
 	"\aconnect\x18\x03 \x01(\v2\x1e.livekit.proto.ConnectResponseH\x00R\aconnect\x12C\n" +
@@ -4422,8 +4455,9 @@ const file_ffi_proto_rawDesc = "" +
 	"\x14ready_for_room_event\x18R \x01(\v2(.livekit.proto.ReadyForRoomEventResponseH\x00R\x11readyForRoomEvent\x12W\n" +
 	"\x12new_capture_source\x18[ \x01(\v2'.livekit.proto.NewCaptureSourceResponseH\x00R\x10newCaptureSource\x12J\n" +
 	"\rstart_capture\x18Y \x01(\v2#.livekit.proto.StartCaptureResponseH\x00R\fstartCapture\x12G\n" +
-	"\fstop_capture\x18Z \x01(\v2\".livekit.proto.StopCaptureResponseH\x00R\vstopCaptureB\t\n" +
-	"\amessage\"\xe8\x1e\n" +
+	"\fstop_capture\x18Z \x01(\v2\".livekit.proto.StopCaptureResponseH\x00R\vstopCapture\x12G\n" +
+	"\fjoin_capture\x18\\ \x01(\v2\".livekit.proto.JoinCaptureResponseH\x00R\vjoinCaptureB\t\n" +
+	"\amessage\"\xe0\x1e\n" +
 	"\bFfiEvent\x129\n" +
 	"\n" +
 	"room_event\x18\x01 \x01(\v2\x18.livekit.proto.RoomEventH\x00R\troomEvent\x12<\n" +
@@ -4478,9 +4512,9 @@ const file_ffi_proto_rawDesc = "" +
 	"\rdefine_schema\x18- \x01(\v2#.livekit.proto.DefineSchemaCallbackH\x00R\fdefineSchema\x12A\n" +
 	"\n" +
 	"get_schema\x18. \x01(\v2 .livekit.proto.GetSchemaCallbackH\x00R\tgetSchema\x12W\n" +
-	"\x12new_capture_source\x18/ \x01(\v2'.livekit.proto.NewCaptureSourceCallbackH\x00R\x10newCaptureSource\x12U\n" +
-	"\x14capture_source_event\x180 \x01(\v2!.livekit.proto.CaptureSourceEventH\x00R\x12captureSourceEventB\t\n" +
-	"\amessage\"&\n" +
+	"\x12new_capture_source\x18/ \x01(\v2'.livekit.proto.NewCaptureSourceCallbackH\x00R\x10newCaptureSource\x12G\n" +
+	"\fjoin_capture\x181 \x01(\v2\".livekit.proto.JoinCaptureCallbackH\x00R\vjoinCaptureB\t\n" +
+	"\amessageJ\x04\b0\x101\"&\n" +
 	"\x0eDisposeRequest\x12\x14\n" +
 	"\x05async\x18\x01 \x02(\bR\x05async\",\n" +
 	"\x0fDisposeResponse\x12\x19\n" +
@@ -4620,138 +4654,140 @@ var file_ffi_proto_goTypes = []any{
 	(*NewCaptureSourceRequest)(nil),                          // 96: livekit.proto.NewCaptureSourceRequest
 	(*StartCaptureRequest)(nil),                              // 97: livekit.proto.StartCaptureRequest
 	(*StopCaptureRequest)(nil),                               // 98: livekit.proto.StopCaptureRequest
-	(*ConnectResponse)(nil),                                  // 99: livekit.proto.ConnectResponse
-	(*DisconnectResponse)(nil),                               // 100: livekit.proto.DisconnectResponse
-	(*PublishTrackResponse)(nil),                             // 101: livekit.proto.PublishTrackResponse
-	(*UnpublishTrackResponse)(nil),                           // 102: livekit.proto.UnpublishTrackResponse
-	(*PublishDataResponse)(nil),                              // 103: livekit.proto.PublishDataResponse
-	(*SetSubscribedResponse)(nil),                            // 104: livekit.proto.SetSubscribedResponse
-	(*SetLocalMetadataResponse)(nil),                         // 105: livekit.proto.SetLocalMetadataResponse
-	(*SetLocalNameResponse)(nil),                             // 106: livekit.proto.SetLocalNameResponse
-	(*SetLocalAttributesResponse)(nil),                       // 107: livekit.proto.SetLocalAttributesResponse
-	(*GetSessionStatsResponse)(nil),                          // 108: livekit.proto.GetSessionStatsResponse
-	(*PublishTranscriptionResponse)(nil),                     // 109: livekit.proto.PublishTranscriptionResponse
-	(*PublishSipDtmfResponse)(nil),                           // 110: livekit.proto.PublishSipDtmfResponse
-	(*CreateVideoTrackResponse)(nil),                         // 111: livekit.proto.CreateVideoTrackResponse
-	(*CreateAudioTrackResponse)(nil),                         // 112: livekit.proto.CreateAudioTrackResponse
-	(*LocalTrackMuteResponse)(nil),                           // 113: livekit.proto.LocalTrackMuteResponse
-	(*EnableRemoteTrackResponse)(nil),                        // 114: livekit.proto.EnableRemoteTrackResponse
-	(*GetStatsResponse)(nil),                                 // 115: livekit.proto.GetStatsResponse
-	(*SetTrackSubscriptionPermissionsResponse)(nil),          // 116: livekit.proto.SetTrackSubscriptionPermissionsResponse
-	(*NewVideoStreamResponse)(nil),                           // 117: livekit.proto.NewVideoStreamResponse
-	(*NewVideoSourceResponse)(nil),                           // 118: livekit.proto.NewVideoSourceResponse
-	(*CaptureVideoFrameResponse)(nil),                        // 119: livekit.proto.CaptureVideoFrameResponse
-	(*VideoConvertResponse)(nil),                             // 120: livekit.proto.VideoConvertResponse
-	(*VideoStreamFromParticipantResponse)(nil),               // 121: livekit.proto.VideoStreamFromParticipantResponse
-	(*NewAudioStreamResponse)(nil),                           // 122: livekit.proto.NewAudioStreamResponse
-	(*NewAudioSourceResponse)(nil),                           // 123: livekit.proto.NewAudioSourceResponse
-	(*CaptureAudioFrameResponse)(nil),                        // 124: livekit.proto.CaptureAudioFrameResponse
-	(*ClearAudioBufferResponse)(nil),                         // 125: livekit.proto.ClearAudioBufferResponse
-	(*NewAudioResamplerResponse)(nil),                        // 126: livekit.proto.NewAudioResamplerResponse
-	(*RemixAndResampleResponse)(nil),                         // 127: livekit.proto.RemixAndResampleResponse
-	(*AudioStreamFromParticipantResponse)(nil),               // 128: livekit.proto.AudioStreamFromParticipantResponse
-	(*E2EeResponse)(nil),                                     // 129: livekit.proto.E2eeResponse
-	(*NewSoxResamplerResponse)(nil),                          // 130: livekit.proto.NewSoxResamplerResponse
-	(*PushSoxResamplerResponse)(nil),                         // 131: livekit.proto.PushSoxResamplerResponse
-	(*FlushSoxResamplerResponse)(nil),                        // 132: livekit.proto.FlushSoxResamplerResponse
-	(*SendChatMessageResponse)(nil),                          // 133: livekit.proto.SendChatMessageResponse
-	(*PerformRpcResponse)(nil),                               // 134: livekit.proto.PerformRpcResponse
-	(*RegisterRpcMethodResponse)(nil),                        // 135: livekit.proto.RegisterRpcMethodResponse
-	(*UnregisterRpcMethodResponse)(nil),                      // 136: livekit.proto.UnregisterRpcMethodResponse
-	(*RpcMethodInvocationResponseResponse)(nil),              // 137: livekit.proto.RpcMethodInvocationResponseResponse
-	(*EnableRemoteTrackPublicationResponse)(nil),             // 138: livekit.proto.EnableRemoteTrackPublicationResponse
-	(*UpdateRemoteTrackPublicationDimensionResponse)(nil),    // 139: livekit.proto.UpdateRemoteTrackPublicationDimensionResponse
-	(*SendStreamHeaderResponse)(nil),                         // 140: livekit.proto.SendStreamHeaderResponse
-	(*SendStreamChunkResponse)(nil),                          // 141: livekit.proto.SendStreamChunkResponse
-	(*SendStreamTrailerResponse)(nil),                        // 142: livekit.proto.SendStreamTrailerResponse
-	(*SetDataChannelBufferedAmountLowThresholdResponse)(nil), // 143: livekit.proto.SetDataChannelBufferedAmountLowThresholdResponse
-	(*LoadAudioFilterPluginResponse)(nil),                    // 144: livekit.proto.LoadAudioFilterPluginResponse
-	(*NewApmResponse)(nil),                                   // 145: livekit.proto.NewApmResponse
-	(*ApmProcessStreamResponse)(nil),                         // 146: livekit.proto.ApmProcessStreamResponse
-	(*ApmProcessReverseStreamResponse)(nil),                  // 147: livekit.proto.ApmProcessReverseStreamResponse
-	(*ApmSetStreamDelayResponse)(nil),                        // 148: livekit.proto.ApmSetStreamDelayResponse
-	(*ByteStreamReaderReadIncrementalResponse)(nil),          // 149: livekit.proto.ByteStreamReaderReadIncrementalResponse
-	(*ByteStreamReaderReadAllResponse)(nil),                  // 150: livekit.proto.ByteStreamReaderReadAllResponse
-	(*ByteStreamReaderWriteToFileResponse)(nil),              // 151: livekit.proto.ByteStreamReaderWriteToFileResponse
-	(*TextStreamReaderReadIncrementalResponse)(nil),          // 152: livekit.proto.TextStreamReaderReadIncrementalResponse
-	(*TextStreamReaderReadAllResponse)(nil),                  // 153: livekit.proto.TextStreamReaderReadAllResponse
-	(*StreamSendFileResponse)(nil),                           // 154: livekit.proto.StreamSendFileResponse
-	(*StreamSendTextResponse)(nil),                           // 155: livekit.proto.StreamSendTextResponse
-	(*ByteStreamOpenResponse)(nil),                           // 156: livekit.proto.ByteStreamOpenResponse
-	(*ByteStreamWriterWriteResponse)(nil),                    // 157: livekit.proto.ByteStreamWriterWriteResponse
-	(*ByteStreamWriterCloseResponse)(nil),                    // 158: livekit.proto.ByteStreamWriterCloseResponse
-	(*TextStreamOpenResponse)(nil),                           // 159: livekit.proto.TextStreamOpenResponse
-	(*TextStreamWriterWriteResponse)(nil),                    // 160: livekit.proto.TextStreamWriterWriteResponse
-	(*TextStreamWriterCloseResponse)(nil),                    // 161: livekit.proto.TextStreamWriterCloseResponse
-	(*StreamSendBytesResponse)(nil),                          // 162: livekit.proto.StreamSendBytesResponse
-	(*SetRemoteTrackPublicationQualityResponse)(nil),         // 163: livekit.proto.SetRemoteTrackPublicationQualityResponse
-	(*PublishDataTrackResponse)(nil),                         // 164: livekit.proto.PublishDataTrackResponse
-	(*LocalDataTrackTryPushResponse)(nil),                    // 165: livekit.proto.LocalDataTrackTryPushResponse
-	(*LocalDataTrackUnpublishResponse)(nil),                  // 166: livekit.proto.LocalDataTrackUnpublishResponse
-	(*LocalDataTrackIsPublishedResponse)(nil),                // 167: livekit.proto.LocalDataTrackIsPublishedResponse
-	(*SubscribeDataTrackResponse)(nil),                       // 168: livekit.proto.SubscribeDataTrackResponse
-	(*RemoteDataTrackIsPublishedResponse)(nil),               // 169: livekit.proto.RemoteDataTrackIsPublishedResponse
-	(*DataTrackStreamReadResponse)(nil),                      // 170: livekit.proto.DataTrackStreamReadResponse
-	(*RemoteDataTrackSetPipelineOptionsResponse)(nil),        // 171: livekit.proto.RemoteDataTrackSetPipelineOptionsResponse
-	(*DefineSchemaResponse)(nil),                             // 172: livekit.proto.DefineSchemaResponse
-	(*GetSchemaResponse)(nil),                                // 173: livekit.proto.GetSchemaResponse
-	(*CaptureEncodedVideoFrameResponse)(nil),                 // 174: livekit.proto.CaptureEncodedVideoFrameResponse
-	(*TakeEncodedVideoSourceFeedbackResponse)(nil),           // 175: livekit.proto.TakeEncodedVideoSourceFeedbackResponse
-	(*SimulateScenarioResponse)(nil),                         // 176: livekit.proto.SimulateScenarioResponse
-	(*NewPlatformAudioResponse)(nil),                         // 177: livekit.proto.NewPlatformAudioResponse
-	(*GetAudioDevicesResponse)(nil),                          // 178: livekit.proto.GetAudioDevicesResponse
-	(*SetRecordingDeviceResponse)(nil),                       // 179: livekit.proto.SetRecordingDeviceResponse
-	(*SetPlayoutDeviceResponse)(nil),                         // 180: livekit.proto.SetPlayoutDeviceResponse
-	(*StartRecordingResponse)(nil),                           // 181: livekit.proto.StartRecordingResponse
-	(*StopRecordingResponse)(nil),                            // 182: livekit.proto.StopRecordingResponse
-	(*ReadyForRoomEventResponse)(nil),                        // 183: livekit.proto.ReadyForRoomEventResponse
-	(*NewCaptureSourceResponse)(nil),                         // 184: livekit.proto.NewCaptureSourceResponse
-	(*StartCaptureResponse)(nil),                             // 185: livekit.proto.StartCaptureResponse
-	(*StopCaptureResponse)(nil),                              // 186: livekit.proto.StopCaptureResponse
-	(*RoomEvent)(nil),                                        // 187: livekit.proto.RoomEvent
-	(*TrackEvent)(nil),                                       // 188: livekit.proto.TrackEvent
-	(*VideoStreamEvent)(nil),                                 // 189: livekit.proto.VideoStreamEvent
-	(*AudioStreamEvent)(nil),                                 // 190: livekit.proto.AudioStreamEvent
-	(*ConnectCallback)(nil),                                  // 191: livekit.proto.ConnectCallback
-	(*DisconnectCallback)(nil),                               // 192: livekit.proto.DisconnectCallback
-	(*PublishTrackCallback)(nil),                             // 193: livekit.proto.PublishTrackCallback
-	(*UnpublishTrackCallback)(nil),                           // 194: livekit.proto.UnpublishTrackCallback
-	(*PublishDataCallback)(nil),                              // 195: livekit.proto.PublishDataCallback
-	(*PublishTranscriptionCallback)(nil),                     // 196: livekit.proto.PublishTranscriptionCallback
-	(*CaptureAudioFrameCallback)(nil),                        // 197: livekit.proto.CaptureAudioFrameCallback
-	(*SetLocalMetadataCallback)(nil),                         // 198: livekit.proto.SetLocalMetadataCallback
-	(*SetLocalNameCallback)(nil),                             // 199: livekit.proto.SetLocalNameCallback
-	(*SetLocalAttributesCallback)(nil),                       // 200: livekit.proto.SetLocalAttributesCallback
-	(*GetStatsCallback)(nil),                                 // 201: livekit.proto.GetStatsCallback
-	(*GetSessionStatsCallback)(nil),                          // 202: livekit.proto.GetSessionStatsCallback
-	(*PublishSipDtmfCallback)(nil),                           // 203: livekit.proto.PublishSipDtmfCallback
-	(*SendChatMessageCallback)(nil),                          // 204: livekit.proto.SendChatMessageCallback
-	(*PerformRpcCallback)(nil),                               // 205: livekit.proto.PerformRpcCallback
-	(*RpcMethodInvocationEvent)(nil),                         // 206: livekit.proto.RpcMethodInvocationEvent
-	(*SendStreamHeaderCallback)(nil),                         // 207: livekit.proto.SendStreamHeaderCallback
-	(*SendStreamChunkCallback)(nil),                          // 208: livekit.proto.SendStreamChunkCallback
-	(*SendStreamTrailerCallback)(nil),                        // 209: livekit.proto.SendStreamTrailerCallback
-	(*ByteStreamReaderEvent)(nil),                            // 210: livekit.proto.ByteStreamReaderEvent
-	(*ByteStreamReaderReadAllCallback)(nil),                  // 211: livekit.proto.ByteStreamReaderReadAllCallback
-	(*ByteStreamReaderWriteToFileCallback)(nil),              // 212: livekit.proto.ByteStreamReaderWriteToFileCallback
-	(*ByteStreamOpenCallback)(nil),                           // 213: livekit.proto.ByteStreamOpenCallback
-	(*ByteStreamWriterWriteCallback)(nil),                    // 214: livekit.proto.ByteStreamWriterWriteCallback
-	(*ByteStreamWriterCloseCallback)(nil),                    // 215: livekit.proto.ByteStreamWriterCloseCallback
-	(*StreamSendFileCallback)(nil),                           // 216: livekit.proto.StreamSendFileCallback
-	(*TextStreamReaderEvent)(nil),                            // 217: livekit.proto.TextStreamReaderEvent
-	(*TextStreamReaderReadAllCallback)(nil),                  // 218: livekit.proto.TextStreamReaderReadAllCallback
-	(*TextStreamOpenCallback)(nil),                           // 219: livekit.proto.TextStreamOpenCallback
-	(*TextStreamWriterWriteCallback)(nil),                    // 220: livekit.proto.TextStreamWriterWriteCallback
-	(*TextStreamWriterCloseCallback)(nil),                    // 221: livekit.proto.TextStreamWriterCloseCallback
-	(*StreamSendTextCallback)(nil),                           // 222: livekit.proto.StreamSendTextCallback
-	(*StreamSendBytesCallback)(nil),                          // 223: livekit.proto.StreamSendBytesCallback
-	(*PublishDataTrackCallback)(nil),                         // 224: livekit.proto.PublishDataTrackCallback
-	(*DataTrackStreamEvent)(nil),                             // 225: livekit.proto.DataTrackStreamEvent
-	(*SimulateScenarioCallback)(nil),                         // 226: livekit.proto.SimulateScenarioCallback
-	(*DefineSchemaCallback)(nil),                             // 227: livekit.proto.DefineSchemaCallback
-	(*GetSchemaCallback)(nil),                                // 228: livekit.proto.GetSchemaCallback
-	(*NewCaptureSourceCallback)(nil),                         // 229: livekit.proto.NewCaptureSourceCallback
-	(*CaptureSourceEvent)(nil),                               // 230: livekit.proto.CaptureSourceEvent
+	(*JoinCaptureRequest)(nil),                               // 99: livekit.proto.JoinCaptureRequest
+	(*ConnectResponse)(nil),                                  // 100: livekit.proto.ConnectResponse
+	(*DisconnectResponse)(nil),                               // 101: livekit.proto.DisconnectResponse
+	(*PublishTrackResponse)(nil),                             // 102: livekit.proto.PublishTrackResponse
+	(*UnpublishTrackResponse)(nil),                           // 103: livekit.proto.UnpublishTrackResponse
+	(*PublishDataResponse)(nil),                              // 104: livekit.proto.PublishDataResponse
+	(*SetSubscribedResponse)(nil),                            // 105: livekit.proto.SetSubscribedResponse
+	(*SetLocalMetadataResponse)(nil),                         // 106: livekit.proto.SetLocalMetadataResponse
+	(*SetLocalNameResponse)(nil),                             // 107: livekit.proto.SetLocalNameResponse
+	(*SetLocalAttributesResponse)(nil),                       // 108: livekit.proto.SetLocalAttributesResponse
+	(*GetSessionStatsResponse)(nil),                          // 109: livekit.proto.GetSessionStatsResponse
+	(*PublishTranscriptionResponse)(nil),                     // 110: livekit.proto.PublishTranscriptionResponse
+	(*PublishSipDtmfResponse)(nil),                           // 111: livekit.proto.PublishSipDtmfResponse
+	(*CreateVideoTrackResponse)(nil),                         // 112: livekit.proto.CreateVideoTrackResponse
+	(*CreateAudioTrackResponse)(nil),                         // 113: livekit.proto.CreateAudioTrackResponse
+	(*LocalTrackMuteResponse)(nil),                           // 114: livekit.proto.LocalTrackMuteResponse
+	(*EnableRemoteTrackResponse)(nil),                        // 115: livekit.proto.EnableRemoteTrackResponse
+	(*GetStatsResponse)(nil),                                 // 116: livekit.proto.GetStatsResponse
+	(*SetTrackSubscriptionPermissionsResponse)(nil),          // 117: livekit.proto.SetTrackSubscriptionPermissionsResponse
+	(*NewVideoStreamResponse)(nil),                           // 118: livekit.proto.NewVideoStreamResponse
+	(*NewVideoSourceResponse)(nil),                           // 119: livekit.proto.NewVideoSourceResponse
+	(*CaptureVideoFrameResponse)(nil),                        // 120: livekit.proto.CaptureVideoFrameResponse
+	(*VideoConvertResponse)(nil),                             // 121: livekit.proto.VideoConvertResponse
+	(*VideoStreamFromParticipantResponse)(nil),               // 122: livekit.proto.VideoStreamFromParticipantResponse
+	(*NewAudioStreamResponse)(nil),                           // 123: livekit.proto.NewAudioStreamResponse
+	(*NewAudioSourceResponse)(nil),                           // 124: livekit.proto.NewAudioSourceResponse
+	(*CaptureAudioFrameResponse)(nil),                        // 125: livekit.proto.CaptureAudioFrameResponse
+	(*ClearAudioBufferResponse)(nil),                         // 126: livekit.proto.ClearAudioBufferResponse
+	(*NewAudioResamplerResponse)(nil),                        // 127: livekit.proto.NewAudioResamplerResponse
+	(*RemixAndResampleResponse)(nil),                         // 128: livekit.proto.RemixAndResampleResponse
+	(*AudioStreamFromParticipantResponse)(nil),               // 129: livekit.proto.AudioStreamFromParticipantResponse
+	(*E2EeResponse)(nil),                                     // 130: livekit.proto.E2eeResponse
+	(*NewSoxResamplerResponse)(nil),                          // 131: livekit.proto.NewSoxResamplerResponse
+	(*PushSoxResamplerResponse)(nil),                         // 132: livekit.proto.PushSoxResamplerResponse
+	(*FlushSoxResamplerResponse)(nil),                        // 133: livekit.proto.FlushSoxResamplerResponse
+	(*SendChatMessageResponse)(nil),                          // 134: livekit.proto.SendChatMessageResponse
+	(*PerformRpcResponse)(nil),                               // 135: livekit.proto.PerformRpcResponse
+	(*RegisterRpcMethodResponse)(nil),                        // 136: livekit.proto.RegisterRpcMethodResponse
+	(*UnregisterRpcMethodResponse)(nil),                      // 137: livekit.proto.UnregisterRpcMethodResponse
+	(*RpcMethodInvocationResponseResponse)(nil),              // 138: livekit.proto.RpcMethodInvocationResponseResponse
+	(*EnableRemoteTrackPublicationResponse)(nil),             // 139: livekit.proto.EnableRemoteTrackPublicationResponse
+	(*UpdateRemoteTrackPublicationDimensionResponse)(nil),    // 140: livekit.proto.UpdateRemoteTrackPublicationDimensionResponse
+	(*SendStreamHeaderResponse)(nil),                         // 141: livekit.proto.SendStreamHeaderResponse
+	(*SendStreamChunkResponse)(nil),                          // 142: livekit.proto.SendStreamChunkResponse
+	(*SendStreamTrailerResponse)(nil),                        // 143: livekit.proto.SendStreamTrailerResponse
+	(*SetDataChannelBufferedAmountLowThresholdResponse)(nil), // 144: livekit.proto.SetDataChannelBufferedAmountLowThresholdResponse
+	(*LoadAudioFilterPluginResponse)(nil),                    // 145: livekit.proto.LoadAudioFilterPluginResponse
+	(*NewApmResponse)(nil),                                   // 146: livekit.proto.NewApmResponse
+	(*ApmProcessStreamResponse)(nil),                         // 147: livekit.proto.ApmProcessStreamResponse
+	(*ApmProcessReverseStreamResponse)(nil),                  // 148: livekit.proto.ApmProcessReverseStreamResponse
+	(*ApmSetStreamDelayResponse)(nil),                        // 149: livekit.proto.ApmSetStreamDelayResponse
+	(*ByteStreamReaderReadIncrementalResponse)(nil),          // 150: livekit.proto.ByteStreamReaderReadIncrementalResponse
+	(*ByteStreamReaderReadAllResponse)(nil),                  // 151: livekit.proto.ByteStreamReaderReadAllResponse
+	(*ByteStreamReaderWriteToFileResponse)(nil),              // 152: livekit.proto.ByteStreamReaderWriteToFileResponse
+	(*TextStreamReaderReadIncrementalResponse)(nil),          // 153: livekit.proto.TextStreamReaderReadIncrementalResponse
+	(*TextStreamReaderReadAllResponse)(nil),                  // 154: livekit.proto.TextStreamReaderReadAllResponse
+	(*StreamSendFileResponse)(nil),                           // 155: livekit.proto.StreamSendFileResponse
+	(*StreamSendTextResponse)(nil),                           // 156: livekit.proto.StreamSendTextResponse
+	(*ByteStreamOpenResponse)(nil),                           // 157: livekit.proto.ByteStreamOpenResponse
+	(*ByteStreamWriterWriteResponse)(nil),                    // 158: livekit.proto.ByteStreamWriterWriteResponse
+	(*ByteStreamWriterCloseResponse)(nil),                    // 159: livekit.proto.ByteStreamWriterCloseResponse
+	(*TextStreamOpenResponse)(nil),                           // 160: livekit.proto.TextStreamOpenResponse
+	(*TextStreamWriterWriteResponse)(nil),                    // 161: livekit.proto.TextStreamWriterWriteResponse
+	(*TextStreamWriterCloseResponse)(nil),                    // 162: livekit.proto.TextStreamWriterCloseResponse
+	(*StreamSendBytesResponse)(nil),                          // 163: livekit.proto.StreamSendBytesResponse
+	(*SetRemoteTrackPublicationQualityResponse)(nil),         // 164: livekit.proto.SetRemoteTrackPublicationQualityResponse
+	(*PublishDataTrackResponse)(nil),                         // 165: livekit.proto.PublishDataTrackResponse
+	(*LocalDataTrackTryPushResponse)(nil),                    // 166: livekit.proto.LocalDataTrackTryPushResponse
+	(*LocalDataTrackUnpublishResponse)(nil),                  // 167: livekit.proto.LocalDataTrackUnpublishResponse
+	(*LocalDataTrackIsPublishedResponse)(nil),                // 168: livekit.proto.LocalDataTrackIsPublishedResponse
+	(*SubscribeDataTrackResponse)(nil),                       // 169: livekit.proto.SubscribeDataTrackResponse
+	(*RemoteDataTrackIsPublishedResponse)(nil),               // 170: livekit.proto.RemoteDataTrackIsPublishedResponse
+	(*DataTrackStreamReadResponse)(nil),                      // 171: livekit.proto.DataTrackStreamReadResponse
+	(*RemoteDataTrackSetPipelineOptionsResponse)(nil),        // 172: livekit.proto.RemoteDataTrackSetPipelineOptionsResponse
+	(*DefineSchemaResponse)(nil),                             // 173: livekit.proto.DefineSchemaResponse
+	(*GetSchemaResponse)(nil),                                // 174: livekit.proto.GetSchemaResponse
+	(*CaptureEncodedVideoFrameResponse)(nil),                 // 175: livekit.proto.CaptureEncodedVideoFrameResponse
+	(*TakeEncodedVideoSourceFeedbackResponse)(nil),           // 176: livekit.proto.TakeEncodedVideoSourceFeedbackResponse
+	(*SimulateScenarioResponse)(nil),                         // 177: livekit.proto.SimulateScenarioResponse
+	(*NewPlatformAudioResponse)(nil),                         // 178: livekit.proto.NewPlatformAudioResponse
+	(*GetAudioDevicesResponse)(nil),                          // 179: livekit.proto.GetAudioDevicesResponse
+	(*SetRecordingDeviceResponse)(nil),                       // 180: livekit.proto.SetRecordingDeviceResponse
+	(*SetPlayoutDeviceResponse)(nil),                         // 181: livekit.proto.SetPlayoutDeviceResponse
+	(*StartRecordingResponse)(nil),                           // 182: livekit.proto.StartRecordingResponse
+	(*StopRecordingResponse)(nil),                            // 183: livekit.proto.StopRecordingResponse
+	(*ReadyForRoomEventResponse)(nil),                        // 184: livekit.proto.ReadyForRoomEventResponse
+	(*NewCaptureSourceResponse)(nil),                         // 185: livekit.proto.NewCaptureSourceResponse
+	(*StartCaptureResponse)(nil),                             // 186: livekit.proto.StartCaptureResponse
+	(*StopCaptureResponse)(nil),                              // 187: livekit.proto.StopCaptureResponse
+	(*JoinCaptureResponse)(nil),                              // 188: livekit.proto.JoinCaptureResponse
+	(*RoomEvent)(nil),                                        // 189: livekit.proto.RoomEvent
+	(*TrackEvent)(nil),                                       // 190: livekit.proto.TrackEvent
+	(*VideoStreamEvent)(nil),                                 // 191: livekit.proto.VideoStreamEvent
+	(*AudioStreamEvent)(nil),                                 // 192: livekit.proto.AudioStreamEvent
+	(*ConnectCallback)(nil),                                  // 193: livekit.proto.ConnectCallback
+	(*DisconnectCallback)(nil),                               // 194: livekit.proto.DisconnectCallback
+	(*PublishTrackCallback)(nil),                             // 195: livekit.proto.PublishTrackCallback
+	(*UnpublishTrackCallback)(nil),                           // 196: livekit.proto.UnpublishTrackCallback
+	(*PublishDataCallback)(nil),                              // 197: livekit.proto.PublishDataCallback
+	(*PublishTranscriptionCallback)(nil),                     // 198: livekit.proto.PublishTranscriptionCallback
+	(*CaptureAudioFrameCallback)(nil),                        // 199: livekit.proto.CaptureAudioFrameCallback
+	(*SetLocalMetadataCallback)(nil),                         // 200: livekit.proto.SetLocalMetadataCallback
+	(*SetLocalNameCallback)(nil),                             // 201: livekit.proto.SetLocalNameCallback
+	(*SetLocalAttributesCallback)(nil),                       // 202: livekit.proto.SetLocalAttributesCallback
+	(*GetStatsCallback)(nil),                                 // 203: livekit.proto.GetStatsCallback
+	(*GetSessionStatsCallback)(nil),                          // 204: livekit.proto.GetSessionStatsCallback
+	(*PublishSipDtmfCallback)(nil),                           // 205: livekit.proto.PublishSipDtmfCallback
+	(*SendChatMessageCallback)(nil),                          // 206: livekit.proto.SendChatMessageCallback
+	(*PerformRpcCallback)(nil),                               // 207: livekit.proto.PerformRpcCallback
+	(*RpcMethodInvocationEvent)(nil),                         // 208: livekit.proto.RpcMethodInvocationEvent
+	(*SendStreamHeaderCallback)(nil),                         // 209: livekit.proto.SendStreamHeaderCallback
+	(*SendStreamChunkCallback)(nil),                          // 210: livekit.proto.SendStreamChunkCallback
+	(*SendStreamTrailerCallback)(nil),                        // 211: livekit.proto.SendStreamTrailerCallback
+	(*ByteStreamReaderEvent)(nil),                            // 212: livekit.proto.ByteStreamReaderEvent
+	(*ByteStreamReaderReadAllCallback)(nil),                  // 213: livekit.proto.ByteStreamReaderReadAllCallback
+	(*ByteStreamReaderWriteToFileCallback)(nil),              // 214: livekit.proto.ByteStreamReaderWriteToFileCallback
+	(*ByteStreamOpenCallback)(nil),                           // 215: livekit.proto.ByteStreamOpenCallback
+	(*ByteStreamWriterWriteCallback)(nil),                    // 216: livekit.proto.ByteStreamWriterWriteCallback
+	(*ByteStreamWriterCloseCallback)(nil),                    // 217: livekit.proto.ByteStreamWriterCloseCallback
+	(*StreamSendFileCallback)(nil),                           // 218: livekit.proto.StreamSendFileCallback
+	(*TextStreamReaderEvent)(nil),                            // 219: livekit.proto.TextStreamReaderEvent
+	(*TextStreamReaderReadAllCallback)(nil),                  // 220: livekit.proto.TextStreamReaderReadAllCallback
+	(*TextStreamOpenCallback)(nil),                           // 221: livekit.proto.TextStreamOpenCallback
+	(*TextStreamWriterWriteCallback)(nil),                    // 222: livekit.proto.TextStreamWriterWriteCallback
+	(*TextStreamWriterCloseCallback)(nil),                    // 223: livekit.proto.TextStreamWriterCloseCallback
+	(*StreamSendTextCallback)(nil),                           // 224: livekit.proto.StreamSendTextCallback
+	(*StreamSendBytesCallback)(nil),                          // 225: livekit.proto.StreamSendBytesCallback
+	(*PublishDataTrackCallback)(nil),                         // 226: livekit.proto.PublishDataTrackCallback
+	(*DataTrackStreamEvent)(nil),                             // 227: livekit.proto.DataTrackStreamEvent
+	(*SimulateScenarioCallback)(nil),                         // 228: livekit.proto.SimulateScenarioCallback
+	(*DefineSchemaCallback)(nil),                             // 229: livekit.proto.DefineSchemaCallback
+	(*GetSchemaCallback)(nil),                                // 230: livekit.proto.GetSchemaCallback
+	(*NewCaptureSourceCallback)(nil),                         // 231: livekit.proto.NewCaptureSourceCallback
+	(*JoinCaptureCallback)(nil),                              // 232: livekit.proto.JoinCaptureCallback
 }
 var file_ffi_proto_depIdxs = []int32{
 	4,   // 0: livekit.proto.FfiRequest.dispose:type_name -> livekit.proto.DisposeRequest
@@ -4844,149 +4880,151 @@ var file_ffi_proto_depIdxs = []int32{
 	96,  // 87: livekit.proto.FfiRequest.new_capture_source:type_name -> livekit.proto.NewCaptureSourceRequest
 	97,  // 88: livekit.proto.FfiRequest.start_capture:type_name -> livekit.proto.StartCaptureRequest
 	98,  // 89: livekit.proto.FfiRequest.stop_capture:type_name -> livekit.proto.StopCaptureRequest
-	5,   // 90: livekit.proto.FfiResponse.dispose:type_name -> livekit.proto.DisposeResponse
-	99,  // 91: livekit.proto.FfiResponse.connect:type_name -> livekit.proto.ConnectResponse
-	100, // 92: livekit.proto.FfiResponse.disconnect:type_name -> livekit.proto.DisconnectResponse
-	101, // 93: livekit.proto.FfiResponse.publish_track:type_name -> livekit.proto.PublishTrackResponse
-	102, // 94: livekit.proto.FfiResponse.unpublish_track:type_name -> livekit.proto.UnpublishTrackResponse
-	103, // 95: livekit.proto.FfiResponse.publish_data:type_name -> livekit.proto.PublishDataResponse
-	104, // 96: livekit.proto.FfiResponse.set_subscribed:type_name -> livekit.proto.SetSubscribedResponse
-	105, // 97: livekit.proto.FfiResponse.set_local_metadata:type_name -> livekit.proto.SetLocalMetadataResponse
-	106, // 98: livekit.proto.FfiResponse.set_local_name:type_name -> livekit.proto.SetLocalNameResponse
-	107, // 99: livekit.proto.FfiResponse.set_local_attributes:type_name -> livekit.proto.SetLocalAttributesResponse
-	108, // 100: livekit.proto.FfiResponse.get_session_stats:type_name -> livekit.proto.GetSessionStatsResponse
-	109, // 101: livekit.proto.FfiResponse.publish_transcription:type_name -> livekit.proto.PublishTranscriptionResponse
-	110, // 102: livekit.proto.FfiResponse.publish_sip_dtmf:type_name -> livekit.proto.PublishSipDtmfResponse
-	111, // 103: livekit.proto.FfiResponse.create_video_track:type_name -> livekit.proto.CreateVideoTrackResponse
-	112, // 104: livekit.proto.FfiResponse.create_audio_track:type_name -> livekit.proto.CreateAudioTrackResponse
-	113, // 105: livekit.proto.FfiResponse.local_track_mute:type_name -> livekit.proto.LocalTrackMuteResponse
-	114, // 106: livekit.proto.FfiResponse.enable_remote_track:type_name -> livekit.proto.EnableRemoteTrackResponse
-	115, // 107: livekit.proto.FfiResponse.get_stats:type_name -> livekit.proto.GetStatsResponse
-	116, // 108: livekit.proto.FfiResponse.set_track_subscription_permissions:type_name -> livekit.proto.SetTrackSubscriptionPermissionsResponse
-	117, // 109: livekit.proto.FfiResponse.new_video_stream:type_name -> livekit.proto.NewVideoStreamResponse
-	118, // 110: livekit.proto.FfiResponse.new_video_source:type_name -> livekit.proto.NewVideoSourceResponse
-	119, // 111: livekit.proto.FfiResponse.capture_video_frame:type_name -> livekit.proto.CaptureVideoFrameResponse
-	120, // 112: livekit.proto.FfiResponse.video_convert:type_name -> livekit.proto.VideoConvertResponse
-	121, // 113: livekit.proto.FfiResponse.video_stream_from_participant:type_name -> livekit.proto.VideoStreamFromParticipantResponse
-	122, // 114: livekit.proto.FfiResponse.new_audio_stream:type_name -> livekit.proto.NewAudioStreamResponse
-	123, // 115: livekit.proto.FfiResponse.new_audio_source:type_name -> livekit.proto.NewAudioSourceResponse
-	124, // 116: livekit.proto.FfiResponse.capture_audio_frame:type_name -> livekit.proto.CaptureAudioFrameResponse
-	125, // 117: livekit.proto.FfiResponse.clear_audio_buffer:type_name -> livekit.proto.ClearAudioBufferResponse
-	126, // 118: livekit.proto.FfiResponse.new_audio_resampler:type_name -> livekit.proto.NewAudioResamplerResponse
-	127, // 119: livekit.proto.FfiResponse.remix_and_resample:type_name -> livekit.proto.RemixAndResampleResponse
-	128, // 120: livekit.proto.FfiResponse.audio_stream_from_participant:type_name -> livekit.proto.AudioStreamFromParticipantResponse
-	129, // 121: livekit.proto.FfiResponse.e2ee:type_name -> livekit.proto.E2eeResponse
-	130, // 122: livekit.proto.FfiResponse.new_sox_resampler:type_name -> livekit.proto.NewSoxResamplerResponse
-	131, // 123: livekit.proto.FfiResponse.push_sox_resampler:type_name -> livekit.proto.PushSoxResamplerResponse
-	132, // 124: livekit.proto.FfiResponse.flush_sox_resampler:type_name -> livekit.proto.FlushSoxResamplerResponse
-	133, // 125: livekit.proto.FfiResponse.send_chat_message:type_name -> livekit.proto.SendChatMessageResponse
-	134, // 126: livekit.proto.FfiResponse.perform_rpc:type_name -> livekit.proto.PerformRpcResponse
-	135, // 127: livekit.proto.FfiResponse.register_rpc_method:type_name -> livekit.proto.RegisterRpcMethodResponse
-	136, // 128: livekit.proto.FfiResponse.unregister_rpc_method:type_name -> livekit.proto.UnregisterRpcMethodResponse
-	137, // 129: livekit.proto.FfiResponse.rpc_method_invocation_response:type_name -> livekit.proto.RpcMethodInvocationResponseResponse
-	138, // 130: livekit.proto.FfiResponse.enable_remote_track_publication:type_name -> livekit.proto.EnableRemoteTrackPublicationResponse
-	139, // 131: livekit.proto.FfiResponse.update_remote_track_publication_dimension:type_name -> livekit.proto.UpdateRemoteTrackPublicationDimensionResponse
-	140, // 132: livekit.proto.FfiResponse.send_stream_header:type_name -> livekit.proto.SendStreamHeaderResponse
-	141, // 133: livekit.proto.FfiResponse.send_stream_chunk:type_name -> livekit.proto.SendStreamChunkResponse
-	142, // 134: livekit.proto.FfiResponse.send_stream_trailer:type_name -> livekit.proto.SendStreamTrailerResponse
-	143, // 135: livekit.proto.FfiResponse.set_data_channel_buffered_amount_low_threshold:type_name -> livekit.proto.SetDataChannelBufferedAmountLowThresholdResponse
-	144, // 136: livekit.proto.FfiResponse.load_audio_filter_plugin:type_name -> livekit.proto.LoadAudioFilterPluginResponse
-	145, // 137: livekit.proto.FfiResponse.new_apm:type_name -> livekit.proto.NewApmResponse
-	146, // 138: livekit.proto.FfiResponse.apm_process_stream:type_name -> livekit.proto.ApmProcessStreamResponse
-	147, // 139: livekit.proto.FfiResponse.apm_process_reverse_stream:type_name -> livekit.proto.ApmProcessReverseStreamResponse
-	148, // 140: livekit.proto.FfiResponse.apm_set_stream_delay:type_name -> livekit.proto.ApmSetStreamDelayResponse
-	149, // 141: livekit.proto.FfiResponse.byte_read_incremental:type_name -> livekit.proto.ByteStreamReaderReadIncrementalResponse
-	150, // 142: livekit.proto.FfiResponse.byte_read_all:type_name -> livekit.proto.ByteStreamReaderReadAllResponse
-	151, // 143: livekit.proto.FfiResponse.byte_write_to_file:type_name -> livekit.proto.ByteStreamReaderWriteToFileResponse
-	152, // 144: livekit.proto.FfiResponse.text_read_incremental:type_name -> livekit.proto.TextStreamReaderReadIncrementalResponse
-	153, // 145: livekit.proto.FfiResponse.text_read_all:type_name -> livekit.proto.TextStreamReaderReadAllResponse
-	154, // 146: livekit.proto.FfiResponse.send_file:type_name -> livekit.proto.StreamSendFileResponse
-	155, // 147: livekit.proto.FfiResponse.send_text:type_name -> livekit.proto.StreamSendTextResponse
-	156, // 148: livekit.proto.FfiResponse.byte_stream_open:type_name -> livekit.proto.ByteStreamOpenResponse
-	157, // 149: livekit.proto.FfiResponse.byte_stream_write:type_name -> livekit.proto.ByteStreamWriterWriteResponse
-	158, // 150: livekit.proto.FfiResponse.byte_stream_close:type_name -> livekit.proto.ByteStreamWriterCloseResponse
-	159, // 151: livekit.proto.FfiResponse.text_stream_open:type_name -> livekit.proto.TextStreamOpenResponse
-	160, // 152: livekit.proto.FfiResponse.text_stream_write:type_name -> livekit.proto.TextStreamWriterWriteResponse
-	161, // 153: livekit.proto.FfiResponse.text_stream_close:type_name -> livekit.proto.TextStreamWriterCloseResponse
-	162, // 154: livekit.proto.FfiResponse.send_bytes:type_name -> livekit.proto.StreamSendBytesResponse
-	163, // 155: livekit.proto.FfiResponse.set_remote_track_publication_quality:type_name -> livekit.proto.SetRemoteTrackPublicationQualityResponse
-	164, // 156: livekit.proto.FfiResponse.publish_data_track:type_name -> livekit.proto.PublishDataTrackResponse
-	165, // 157: livekit.proto.FfiResponse.local_data_track_try_push:type_name -> livekit.proto.LocalDataTrackTryPushResponse
-	166, // 158: livekit.proto.FfiResponse.local_data_track_unpublish:type_name -> livekit.proto.LocalDataTrackUnpublishResponse
-	167, // 159: livekit.proto.FfiResponse.local_data_track_is_published:type_name -> livekit.proto.LocalDataTrackIsPublishedResponse
-	168, // 160: livekit.proto.FfiResponse.subscribe_data_track:type_name -> livekit.proto.SubscribeDataTrackResponse
-	169, // 161: livekit.proto.FfiResponse.remote_data_track_is_published:type_name -> livekit.proto.RemoteDataTrackIsPublishedResponse
-	170, // 162: livekit.proto.FfiResponse.data_track_stream_read:type_name -> livekit.proto.DataTrackStreamReadResponse
-	171, // 163: livekit.proto.FfiResponse.remote_data_track_set_pipeline_options:type_name -> livekit.proto.RemoteDataTrackSetPipelineOptionsResponse
-	172, // 164: livekit.proto.FfiResponse.define_schema:type_name -> livekit.proto.DefineSchemaResponse
-	173, // 165: livekit.proto.FfiResponse.get_schema:type_name -> livekit.proto.GetSchemaResponse
-	174, // 166: livekit.proto.FfiResponse.capture_encoded_video_frame:type_name -> livekit.proto.CaptureEncodedVideoFrameResponse
-	175, // 167: livekit.proto.FfiResponse.take_encoded_video_source_feedback:type_name -> livekit.proto.TakeEncodedVideoSourceFeedbackResponse
-	176, // 168: livekit.proto.FfiResponse.simulate_scenario:type_name -> livekit.proto.SimulateScenarioResponse
-	177, // 169: livekit.proto.FfiResponse.new_platform_audio:type_name -> livekit.proto.NewPlatformAudioResponse
-	178, // 170: livekit.proto.FfiResponse.get_audio_devices:type_name -> livekit.proto.GetAudioDevicesResponse
-	179, // 171: livekit.proto.FfiResponse.set_recording_device:type_name -> livekit.proto.SetRecordingDeviceResponse
-	180, // 172: livekit.proto.FfiResponse.set_playout_device:type_name -> livekit.proto.SetPlayoutDeviceResponse
-	181, // 173: livekit.proto.FfiResponse.start_recording:type_name -> livekit.proto.StartRecordingResponse
-	182, // 174: livekit.proto.FfiResponse.stop_recording:type_name -> livekit.proto.StopRecordingResponse
-	183, // 175: livekit.proto.FfiResponse.ready_for_room_event:type_name -> livekit.proto.ReadyForRoomEventResponse
-	184, // 176: livekit.proto.FfiResponse.new_capture_source:type_name -> livekit.proto.NewCaptureSourceResponse
-	185, // 177: livekit.proto.FfiResponse.start_capture:type_name -> livekit.proto.StartCaptureResponse
-	186, // 178: livekit.proto.FfiResponse.stop_capture:type_name -> livekit.proto.StopCaptureResponse
-	187, // 179: livekit.proto.FfiEvent.room_event:type_name -> livekit.proto.RoomEvent
-	188, // 180: livekit.proto.FfiEvent.track_event:type_name -> livekit.proto.TrackEvent
-	189, // 181: livekit.proto.FfiEvent.video_stream_event:type_name -> livekit.proto.VideoStreamEvent
-	190, // 182: livekit.proto.FfiEvent.audio_stream_event:type_name -> livekit.proto.AudioStreamEvent
-	191, // 183: livekit.proto.FfiEvent.connect:type_name -> livekit.proto.ConnectCallback
-	192, // 184: livekit.proto.FfiEvent.disconnect:type_name -> livekit.proto.DisconnectCallback
-	6,   // 185: livekit.proto.FfiEvent.dispose:type_name -> livekit.proto.DisposeCallback
-	193, // 186: livekit.proto.FfiEvent.publish_track:type_name -> livekit.proto.PublishTrackCallback
-	194, // 187: livekit.proto.FfiEvent.unpublish_track:type_name -> livekit.proto.UnpublishTrackCallback
-	195, // 188: livekit.proto.FfiEvent.publish_data:type_name -> livekit.proto.PublishDataCallback
-	196, // 189: livekit.proto.FfiEvent.publish_transcription:type_name -> livekit.proto.PublishTranscriptionCallback
-	197, // 190: livekit.proto.FfiEvent.capture_audio_frame:type_name -> livekit.proto.CaptureAudioFrameCallback
-	198, // 191: livekit.proto.FfiEvent.set_local_metadata:type_name -> livekit.proto.SetLocalMetadataCallback
-	199, // 192: livekit.proto.FfiEvent.set_local_name:type_name -> livekit.proto.SetLocalNameCallback
-	200, // 193: livekit.proto.FfiEvent.set_local_attributes:type_name -> livekit.proto.SetLocalAttributesCallback
-	201, // 194: livekit.proto.FfiEvent.get_stats:type_name -> livekit.proto.GetStatsCallback
-	8,   // 195: livekit.proto.FfiEvent.logs:type_name -> livekit.proto.LogBatch
-	202, // 196: livekit.proto.FfiEvent.get_session_stats:type_name -> livekit.proto.GetSessionStatsCallback
-	9,   // 197: livekit.proto.FfiEvent.panic:type_name -> livekit.proto.Panic
-	203, // 198: livekit.proto.FfiEvent.publish_sip_dtmf:type_name -> livekit.proto.PublishSipDtmfCallback
-	204, // 199: livekit.proto.FfiEvent.chat_message:type_name -> livekit.proto.SendChatMessageCallback
-	205, // 200: livekit.proto.FfiEvent.perform_rpc:type_name -> livekit.proto.PerformRpcCallback
-	206, // 201: livekit.proto.FfiEvent.rpc_method_invocation:type_name -> livekit.proto.RpcMethodInvocationEvent
-	207, // 202: livekit.proto.FfiEvent.send_stream_header:type_name -> livekit.proto.SendStreamHeaderCallback
-	208, // 203: livekit.proto.FfiEvent.send_stream_chunk:type_name -> livekit.proto.SendStreamChunkCallback
-	209, // 204: livekit.proto.FfiEvent.send_stream_trailer:type_name -> livekit.proto.SendStreamTrailerCallback
-	210, // 205: livekit.proto.FfiEvent.byte_stream_reader_event:type_name -> livekit.proto.ByteStreamReaderEvent
-	211, // 206: livekit.proto.FfiEvent.byte_stream_reader_read_all:type_name -> livekit.proto.ByteStreamReaderReadAllCallback
-	212, // 207: livekit.proto.FfiEvent.byte_stream_reader_write_to_file:type_name -> livekit.proto.ByteStreamReaderWriteToFileCallback
-	213, // 208: livekit.proto.FfiEvent.byte_stream_open:type_name -> livekit.proto.ByteStreamOpenCallback
-	214, // 209: livekit.proto.FfiEvent.byte_stream_writer_write:type_name -> livekit.proto.ByteStreamWriterWriteCallback
-	215, // 210: livekit.proto.FfiEvent.byte_stream_writer_close:type_name -> livekit.proto.ByteStreamWriterCloseCallback
-	216, // 211: livekit.proto.FfiEvent.send_file:type_name -> livekit.proto.StreamSendFileCallback
-	217, // 212: livekit.proto.FfiEvent.text_stream_reader_event:type_name -> livekit.proto.TextStreamReaderEvent
-	218, // 213: livekit.proto.FfiEvent.text_stream_reader_read_all:type_name -> livekit.proto.TextStreamReaderReadAllCallback
-	219, // 214: livekit.proto.FfiEvent.text_stream_open:type_name -> livekit.proto.TextStreamOpenCallback
-	220, // 215: livekit.proto.FfiEvent.text_stream_writer_write:type_name -> livekit.proto.TextStreamWriterWriteCallback
-	221, // 216: livekit.proto.FfiEvent.text_stream_writer_close:type_name -> livekit.proto.TextStreamWriterCloseCallback
-	222, // 217: livekit.proto.FfiEvent.send_text:type_name -> livekit.proto.StreamSendTextCallback
-	223, // 218: livekit.proto.FfiEvent.send_bytes:type_name -> livekit.proto.StreamSendBytesCallback
-	224, // 219: livekit.proto.FfiEvent.publish_data_track:type_name -> livekit.proto.PublishDataTrackCallback
-	225, // 220: livekit.proto.FfiEvent.data_track_stream_event:type_name -> livekit.proto.DataTrackStreamEvent
-	226, // 221: livekit.proto.FfiEvent.simulate_scenario:type_name -> livekit.proto.SimulateScenarioCallback
-	227, // 222: livekit.proto.FfiEvent.define_schema:type_name -> livekit.proto.DefineSchemaCallback
-	228, // 223: livekit.proto.FfiEvent.get_schema:type_name -> livekit.proto.GetSchemaCallback
-	229, // 224: livekit.proto.FfiEvent.new_capture_source:type_name -> livekit.proto.NewCaptureSourceCallback
-	230, // 225: livekit.proto.FfiEvent.capture_source_event:type_name -> livekit.proto.CaptureSourceEvent
-	0,   // 226: livekit.proto.LogRecord.level:type_name -> livekit.proto.LogLevel
-	7,   // 227: livekit.proto.LogBatch.records:type_name -> livekit.proto.LogRecord
-	228, // [228:228] is the sub-list for method output_type
-	228, // [228:228] is the sub-list for method input_type
-	228, // [228:228] is the sub-list for extension type_name
-	228, // [228:228] is the sub-list for extension extendee
-	0,   // [0:228] is the sub-list for field type_name
+	99,  // 90: livekit.proto.FfiRequest.join_capture:type_name -> livekit.proto.JoinCaptureRequest
+	5,   // 91: livekit.proto.FfiResponse.dispose:type_name -> livekit.proto.DisposeResponse
+	100, // 92: livekit.proto.FfiResponse.connect:type_name -> livekit.proto.ConnectResponse
+	101, // 93: livekit.proto.FfiResponse.disconnect:type_name -> livekit.proto.DisconnectResponse
+	102, // 94: livekit.proto.FfiResponse.publish_track:type_name -> livekit.proto.PublishTrackResponse
+	103, // 95: livekit.proto.FfiResponse.unpublish_track:type_name -> livekit.proto.UnpublishTrackResponse
+	104, // 96: livekit.proto.FfiResponse.publish_data:type_name -> livekit.proto.PublishDataResponse
+	105, // 97: livekit.proto.FfiResponse.set_subscribed:type_name -> livekit.proto.SetSubscribedResponse
+	106, // 98: livekit.proto.FfiResponse.set_local_metadata:type_name -> livekit.proto.SetLocalMetadataResponse
+	107, // 99: livekit.proto.FfiResponse.set_local_name:type_name -> livekit.proto.SetLocalNameResponse
+	108, // 100: livekit.proto.FfiResponse.set_local_attributes:type_name -> livekit.proto.SetLocalAttributesResponse
+	109, // 101: livekit.proto.FfiResponse.get_session_stats:type_name -> livekit.proto.GetSessionStatsResponse
+	110, // 102: livekit.proto.FfiResponse.publish_transcription:type_name -> livekit.proto.PublishTranscriptionResponse
+	111, // 103: livekit.proto.FfiResponse.publish_sip_dtmf:type_name -> livekit.proto.PublishSipDtmfResponse
+	112, // 104: livekit.proto.FfiResponse.create_video_track:type_name -> livekit.proto.CreateVideoTrackResponse
+	113, // 105: livekit.proto.FfiResponse.create_audio_track:type_name -> livekit.proto.CreateAudioTrackResponse
+	114, // 106: livekit.proto.FfiResponse.local_track_mute:type_name -> livekit.proto.LocalTrackMuteResponse
+	115, // 107: livekit.proto.FfiResponse.enable_remote_track:type_name -> livekit.proto.EnableRemoteTrackResponse
+	116, // 108: livekit.proto.FfiResponse.get_stats:type_name -> livekit.proto.GetStatsResponse
+	117, // 109: livekit.proto.FfiResponse.set_track_subscription_permissions:type_name -> livekit.proto.SetTrackSubscriptionPermissionsResponse
+	118, // 110: livekit.proto.FfiResponse.new_video_stream:type_name -> livekit.proto.NewVideoStreamResponse
+	119, // 111: livekit.proto.FfiResponse.new_video_source:type_name -> livekit.proto.NewVideoSourceResponse
+	120, // 112: livekit.proto.FfiResponse.capture_video_frame:type_name -> livekit.proto.CaptureVideoFrameResponse
+	121, // 113: livekit.proto.FfiResponse.video_convert:type_name -> livekit.proto.VideoConvertResponse
+	122, // 114: livekit.proto.FfiResponse.video_stream_from_participant:type_name -> livekit.proto.VideoStreamFromParticipantResponse
+	123, // 115: livekit.proto.FfiResponse.new_audio_stream:type_name -> livekit.proto.NewAudioStreamResponse
+	124, // 116: livekit.proto.FfiResponse.new_audio_source:type_name -> livekit.proto.NewAudioSourceResponse
+	125, // 117: livekit.proto.FfiResponse.capture_audio_frame:type_name -> livekit.proto.CaptureAudioFrameResponse
+	126, // 118: livekit.proto.FfiResponse.clear_audio_buffer:type_name -> livekit.proto.ClearAudioBufferResponse
+	127, // 119: livekit.proto.FfiResponse.new_audio_resampler:type_name -> livekit.proto.NewAudioResamplerResponse
+	128, // 120: livekit.proto.FfiResponse.remix_and_resample:type_name -> livekit.proto.RemixAndResampleResponse
+	129, // 121: livekit.proto.FfiResponse.audio_stream_from_participant:type_name -> livekit.proto.AudioStreamFromParticipantResponse
+	130, // 122: livekit.proto.FfiResponse.e2ee:type_name -> livekit.proto.E2eeResponse
+	131, // 123: livekit.proto.FfiResponse.new_sox_resampler:type_name -> livekit.proto.NewSoxResamplerResponse
+	132, // 124: livekit.proto.FfiResponse.push_sox_resampler:type_name -> livekit.proto.PushSoxResamplerResponse
+	133, // 125: livekit.proto.FfiResponse.flush_sox_resampler:type_name -> livekit.proto.FlushSoxResamplerResponse
+	134, // 126: livekit.proto.FfiResponse.send_chat_message:type_name -> livekit.proto.SendChatMessageResponse
+	135, // 127: livekit.proto.FfiResponse.perform_rpc:type_name -> livekit.proto.PerformRpcResponse
+	136, // 128: livekit.proto.FfiResponse.register_rpc_method:type_name -> livekit.proto.RegisterRpcMethodResponse
+	137, // 129: livekit.proto.FfiResponse.unregister_rpc_method:type_name -> livekit.proto.UnregisterRpcMethodResponse
+	138, // 130: livekit.proto.FfiResponse.rpc_method_invocation_response:type_name -> livekit.proto.RpcMethodInvocationResponseResponse
+	139, // 131: livekit.proto.FfiResponse.enable_remote_track_publication:type_name -> livekit.proto.EnableRemoteTrackPublicationResponse
+	140, // 132: livekit.proto.FfiResponse.update_remote_track_publication_dimension:type_name -> livekit.proto.UpdateRemoteTrackPublicationDimensionResponse
+	141, // 133: livekit.proto.FfiResponse.send_stream_header:type_name -> livekit.proto.SendStreamHeaderResponse
+	142, // 134: livekit.proto.FfiResponse.send_stream_chunk:type_name -> livekit.proto.SendStreamChunkResponse
+	143, // 135: livekit.proto.FfiResponse.send_stream_trailer:type_name -> livekit.proto.SendStreamTrailerResponse
+	144, // 136: livekit.proto.FfiResponse.set_data_channel_buffered_amount_low_threshold:type_name -> livekit.proto.SetDataChannelBufferedAmountLowThresholdResponse
+	145, // 137: livekit.proto.FfiResponse.load_audio_filter_plugin:type_name -> livekit.proto.LoadAudioFilterPluginResponse
+	146, // 138: livekit.proto.FfiResponse.new_apm:type_name -> livekit.proto.NewApmResponse
+	147, // 139: livekit.proto.FfiResponse.apm_process_stream:type_name -> livekit.proto.ApmProcessStreamResponse
+	148, // 140: livekit.proto.FfiResponse.apm_process_reverse_stream:type_name -> livekit.proto.ApmProcessReverseStreamResponse
+	149, // 141: livekit.proto.FfiResponse.apm_set_stream_delay:type_name -> livekit.proto.ApmSetStreamDelayResponse
+	150, // 142: livekit.proto.FfiResponse.byte_read_incremental:type_name -> livekit.proto.ByteStreamReaderReadIncrementalResponse
+	151, // 143: livekit.proto.FfiResponse.byte_read_all:type_name -> livekit.proto.ByteStreamReaderReadAllResponse
+	152, // 144: livekit.proto.FfiResponse.byte_write_to_file:type_name -> livekit.proto.ByteStreamReaderWriteToFileResponse
+	153, // 145: livekit.proto.FfiResponse.text_read_incremental:type_name -> livekit.proto.TextStreamReaderReadIncrementalResponse
+	154, // 146: livekit.proto.FfiResponse.text_read_all:type_name -> livekit.proto.TextStreamReaderReadAllResponse
+	155, // 147: livekit.proto.FfiResponse.send_file:type_name -> livekit.proto.StreamSendFileResponse
+	156, // 148: livekit.proto.FfiResponse.send_text:type_name -> livekit.proto.StreamSendTextResponse
+	157, // 149: livekit.proto.FfiResponse.byte_stream_open:type_name -> livekit.proto.ByteStreamOpenResponse
+	158, // 150: livekit.proto.FfiResponse.byte_stream_write:type_name -> livekit.proto.ByteStreamWriterWriteResponse
+	159, // 151: livekit.proto.FfiResponse.byte_stream_close:type_name -> livekit.proto.ByteStreamWriterCloseResponse
+	160, // 152: livekit.proto.FfiResponse.text_stream_open:type_name -> livekit.proto.TextStreamOpenResponse
+	161, // 153: livekit.proto.FfiResponse.text_stream_write:type_name -> livekit.proto.TextStreamWriterWriteResponse
+	162, // 154: livekit.proto.FfiResponse.text_stream_close:type_name -> livekit.proto.TextStreamWriterCloseResponse
+	163, // 155: livekit.proto.FfiResponse.send_bytes:type_name -> livekit.proto.StreamSendBytesResponse
+	164, // 156: livekit.proto.FfiResponse.set_remote_track_publication_quality:type_name -> livekit.proto.SetRemoteTrackPublicationQualityResponse
+	165, // 157: livekit.proto.FfiResponse.publish_data_track:type_name -> livekit.proto.PublishDataTrackResponse
+	166, // 158: livekit.proto.FfiResponse.local_data_track_try_push:type_name -> livekit.proto.LocalDataTrackTryPushResponse
+	167, // 159: livekit.proto.FfiResponse.local_data_track_unpublish:type_name -> livekit.proto.LocalDataTrackUnpublishResponse
+	168, // 160: livekit.proto.FfiResponse.local_data_track_is_published:type_name -> livekit.proto.LocalDataTrackIsPublishedResponse
+	169, // 161: livekit.proto.FfiResponse.subscribe_data_track:type_name -> livekit.proto.SubscribeDataTrackResponse
+	170, // 162: livekit.proto.FfiResponse.remote_data_track_is_published:type_name -> livekit.proto.RemoteDataTrackIsPublishedResponse
+	171, // 163: livekit.proto.FfiResponse.data_track_stream_read:type_name -> livekit.proto.DataTrackStreamReadResponse
+	172, // 164: livekit.proto.FfiResponse.remote_data_track_set_pipeline_options:type_name -> livekit.proto.RemoteDataTrackSetPipelineOptionsResponse
+	173, // 165: livekit.proto.FfiResponse.define_schema:type_name -> livekit.proto.DefineSchemaResponse
+	174, // 166: livekit.proto.FfiResponse.get_schema:type_name -> livekit.proto.GetSchemaResponse
+	175, // 167: livekit.proto.FfiResponse.capture_encoded_video_frame:type_name -> livekit.proto.CaptureEncodedVideoFrameResponse
+	176, // 168: livekit.proto.FfiResponse.take_encoded_video_source_feedback:type_name -> livekit.proto.TakeEncodedVideoSourceFeedbackResponse
+	177, // 169: livekit.proto.FfiResponse.simulate_scenario:type_name -> livekit.proto.SimulateScenarioResponse
+	178, // 170: livekit.proto.FfiResponse.new_platform_audio:type_name -> livekit.proto.NewPlatformAudioResponse
+	179, // 171: livekit.proto.FfiResponse.get_audio_devices:type_name -> livekit.proto.GetAudioDevicesResponse
+	180, // 172: livekit.proto.FfiResponse.set_recording_device:type_name -> livekit.proto.SetRecordingDeviceResponse
+	181, // 173: livekit.proto.FfiResponse.set_playout_device:type_name -> livekit.proto.SetPlayoutDeviceResponse
+	182, // 174: livekit.proto.FfiResponse.start_recording:type_name -> livekit.proto.StartRecordingResponse
+	183, // 175: livekit.proto.FfiResponse.stop_recording:type_name -> livekit.proto.StopRecordingResponse
+	184, // 176: livekit.proto.FfiResponse.ready_for_room_event:type_name -> livekit.proto.ReadyForRoomEventResponse
+	185, // 177: livekit.proto.FfiResponse.new_capture_source:type_name -> livekit.proto.NewCaptureSourceResponse
+	186, // 178: livekit.proto.FfiResponse.start_capture:type_name -> livekit.proto.StartCaptureResponse
+	187, // 179: livekit.proto.FfiResponse.stop_capture:type_name -> livekit.proto.StopCaptureResponse
+	188, // 180: livekit.proto.FfiResponse.join_capture:type_name -> livekit.proto.JoinCaptureResponse
+	189, // 181: livekit.proto.FfiEvent.room_event:type_name -> livekit.proto.RoomEvent
+	190, // 182: livekit.proto.FfiEvent.track_event:type_name -> livekit.proto.TrackEvent
+	191, // 183: livekit.proto.FfiEvent.video_stream_event:type_name -> livekit.proto.VideoStreamEvent
+	192, // 184: livekit.proto.FfiEvent.audio_stream_event:type_name -> livekit.proto.AudioStreamEvent
+	193, // 185: livekit.proto.FfiEvent.connect:type_name -> livekit.proto.ConnectCallback
+	194, // 186: livekit.proto.FfiEvent.disconnect:type_name -> livekit.proto.DisconnectCallback
+	6,   // 187: livekit.proto.FfiEvent.dispose:type_name -> livekit.proto.DisposeCallback
+	195, // 188: livekit.proto.FfiEvent.publish_track:type_name -> livekit.proto.PublishTrackCallback
+	196, // 189: livekit.proto.FfiEvent.unpublish_track:type_name -> livekit.proto.UnpublishTrackCallback
+	197, // 190: livekit.proto.FfiEvent.publish_data:type_name -> livekit.proto.PublishDataCallback
+	198, // 191: livekit.proto.FfiEvent.publish_transcription:type_name -> livekit.proto.PublishTranscriptionCallback
+	199, // 192: livekit.proto.FfiEvent.capture_audio_frame:type_name -> livekit.proto.CaptureAudioFrameCallback
+	200, // 193: livekit.proto.FfiEvent.set_local_metadata:type_name -> livekit.proto.SetLocalMetadataCallback
+	201, // 194: livekit.proto.FfiEvent.set_local_name:type_name -> livekit.proto.SetLocalNameCallback
+	202, // 195: livekit.proto.FfiEvent.set_local_attributes:type_name -> livekit.proto.SetLocalAttributesCallback
+	203, // 196: livekit.proto.FfiEvent.get_stats:type_name -> livekit.proto.GetStatsCallback
+	8,   // 197: livekit.proto.FfiEvent.logs:type_name -> livekit.proto.LogBatch
+	204, // 198: livekit.proto.FfiEvent.get_session_stats:type_name -> livekit.proto.GetSessionStatsCallback
+	9,   // 199: livekit.proto.FfiEvent.panic:type_name -> livekit.proto.Panic
+	205, // 200: livekit.proto.FfiEvent.publish_sip_dtmf:type_name -> livekit.proto.PublishSipDtmfCallback
+	206, // 201: livekit.proto.FfiEvent.chat_message:type_name -> livekit.proto.SendChatMessageCallback
+	207, // 202: livekit.proto.FfiEvent.perform_rpc:type_name -> livekit.proto.PerformRpcCallback
+	208, // 203: livekit.proto.FfiEvent.rpc_method_invocation:type_name -> livekit.proto.RpcMethodInvocationEvent
+	209, // 204: livekit.proto.FfiEvent.send_stream_header:type_name -> livekit.proto.SendStreamHeaderCallback
+	210, // 205: livekit.proto.FfiEvent.send_stream_chunk:type_name -> livekit.proto.SendStreamChunkCallback
+	211, // 206: livekit.proto.FfiEvent.send_stream_trailer:type_name -> livekit.proto.SendStreamTrailerCallback
+	212, // 207: livekit.proto.FfiEvent.byte_stream_reader_event:type_name -> livekit.proto.ByteStreamReaderEvent
+	213, // 208: livekit.proto.FfiEvent.byte_stream_reader_read_all:type_name -> livekit.proto.ByteStreamReaderReadAllCallback
+	214, // 209: livekit.proto.FfiEvent.byte_stream_reader_write_to_file:type_name -> livekit.proto.ByteStreamReaderWriteToFileCallback
+	215, // 210: livekit.proto.FfiEvent.byte_stream_open:type_name -> livekit.proto.ByteStreamOpenCallback
+	216, // 211: livekit.proto.FfiEvent.byte_stream_writer_write:type_name -> livekit.proto.ByteStreamWriterWriteCallback
+	217, // 212: livekit.proto.FfiEvent.byte_stream_writer_close:type_name -> livekit.proto.ByteStreamWriterCloseCallback
+	218, // 213: livekit.proto.FfiEvent.send_file:type_name -> livekit.proto.StreamSendFileCallback
+	219, // 214: livekit.proto.FfiEvent.text_stream_reader_event:type_name -> livekit.proto.TextStreamReaderEvent
+	220, // 215: livekit.proto.FfiEvent.text_stream_reader_read_all:type_name -> livekit.proto.TextStreamReaderReadAllCallback
+	221, // 216: livekit.proto.FfiEvent.text_stream_open:type_name -> livekit.proto.TextStreamOpenCallback
+	222, // 217: livekit.proto.FfiEvent.text_stream_writer_write:type_name -> livekit.proto.TextStreamWriterWriteCallback
+	223, // 218: livekit.proto.FfiEvent.text_stream_writer_close:type_name -> livekit.proto.TextStreamWriterCloseCallback
+	224, // 219: livekit.proto.FfiEvent.send_text:type_name -> livekit.proto.StreamSendTextCallback
+	225, // 220: livekit.proto.FfiEvent.send_bytes:type_name -> livekit.proto.StreamSendBytesCallback
+	226, // 221: livekit.proto.FfiEvent.publish_data_track:type_name -> livekit.proto.PublishDataTrackCallback
+	227, // 222: livekit.proto.FfiEvent.data_track_stream_event:type_name -> livekit.proto.DataTrackStreamEvent
+	228, // 223: livekit.proto.FfiEvent.simulate_scenario:type_name -> livekit.proto.SimulateScenarioCallback
+	229, // 224: livekit.proto.FfiEvent.define_schema:type_name -> livekit.proto.DefineSchemaCallback
+	230, // 225: livekit.proto.FfiEvent.get_schema:type_name -> livekit.proto.GetSchemaCallback
+	231, // 226: livekit.proto.FfiEvent.new_capture_source:type_name -> livekit.proto.NewCaptureSourceCallback
+	232, // 227: livekit.proto.FfiEvent.join_capture:type_name -> livekit.proto.JoinCaptureCallback
+	0,   // 228: livekit.proto.LogRecord.level:type_name -> livekit.proto.LogLevel
+	7,   // 229: livekit.proto.LogBatch.records:type_name -> livekit.proto.LogRecord
+	230, // [230:230] is the sub-list for method output_type
+	230, // [230:230] is the sub-list for method input_type
+	230, // [230:230] is the sub-list for extension type_name
+	230, // [230:230] is the sub-list for extension extendee
+	0,   // [0:230] is the sub-list for field type_name
 }
 
 func init() { file_ffi_proto_init() }
@@ -5095,6 +5133,7 @@ func file_ffi_proto_init() {
 		(*FfiRequest_NewCaptureSource)(nil),
 		(*FfiRequest_StartCapture)(nil),
 		(*FfiRequest_StopCapture)(nil),
+		(*FfiRequest_JoinCapture)(nil),
 	}
 	file_ffi_proto_msgTypes[1].OneofWrappers = []any{
 		(*FfiResponse_Dispose)(nil),
@@ -5186,6 +5225,7 @@ func file_ffi_proto_init() {
 		(*FfiResponse_NewCaptureSource)(nil),
 		(*FfiResponse_StartCapture)(nil),
 		(*FfiResponse_StopCapture)(nil),
+		(*FfiResponse_JoinCapture)(nil),
 	}
 	file_ffi_proto_msgTypes[2].OneofWrappers = []any{
 		(*FfiEvent_RoomEvent)(nil),
@@ -5234,7 +5274,7 @@ func file_ffi_proto_init() {
 		(*FfiEvent_DefineSchema)(nil),
 		(*FfiEvent_GetSchema)(nil),
 		(*FfiEvent_NewCaptureSource)(nil),
-		(*FfiEvent_CaptureSourceEvent)(nil),
+		(*FfiEvent_JoinCapture)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

@@ -117,7 +117,12 @@ func runNativePrimaryWithSignalFault(t *testing.T, endings []string, agentURL st
 func runNativePrimaryConfigured(t *testing.T, endings []string, agentURL string, fault func(context.Context) error, recovery bool, url, out string, config nativeReceiveConfig, duration time.Duration) {
 	for _, ending := range endings {
 		t.Run(ending, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), duration+35*time.Second)
+			var rebindWindow time.Duration
+			if config.inProcess && ending == "track-unpublish" {
+				// The in-process transport waits for a replacement microphone.
+				rebindWindow = 30 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), duration+35*time.Second+rebindWindow)
 			defer cancel()
 			dir := filepath.Join(out, ending)
 			if err := os.Mkdir(dir, 0755); err != nil {
@@ -598,7 +603,10 @@ func runNativePrimaryConfigured(t *testing.T, endings []string, agentURL string,
 			}
 			select {
 			case <-run.job.ShutdownDone():
-			case <-time.After(5 * time.Second):
+				if elapsed := time.Since(stop); elapsed < rebindWindow {
+					t.Fatalf("job shut down after %v, before the %v microphone rebind window elapsed", elapsed, rebindWindow)
+				}
+			case <-time.After(rebindWindow + 5*time.Second):
 				t.Fatal("job shutdown timeout")
 			}
 			select {

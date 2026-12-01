@@ -15,17 +15,17 @@ import (
 	"github.com/cavos-io/rtp-agent/library/plugin"
 )
 
-const nativeFFIVersion = "0.12.80"
+const nativeFFIVersion = "0.16.0"
 const nativePluginPackage = "rtp-agent.transport.livekit-native"
 
 type ffiArtifact struct{ name, library, checksum string }
 
 func nativeArtifact(goos, arch string) (ffiArtifact, error) {
 	artifacts := map[string]ffiArtifact{
-		"linux/amd64":  {"ffi-linux-x86_64.zip", "liblivekit_ffi.so", "81d1daa1543e25792a0dafe246d1c270611875bfc2ef544fe9be1fbafdfc77d5"},
-		"linux/arm64":  {"ffi-linux-arm64.zip", "liblivekit_ffi.so", "28cde1cb0110ed5c0ff645c8ee20321c8e6786425f4ee8b5a12c530c62c4ab4b"},
-		"darwin/amd64": {"ffi-macos-x86_64.zip", "liblivekit_ffi.dylib", "fe823e7b9121f971ac1bb21e274611751fe03fdc19207ff412848b670bdfe764"},
-		"darwin/arm64": {"ffi-macos-arm64.zip", "liblivekit_ffi.dylib", "980ae8b1dc687427235ce8de503068d77c6461d383beacb94592eeb2b5595386"},
+		"linux/amd64":  {"ffi-linux-x86_64.zip", "liblivekit_ffi.so", "4f847dffff9451996274f348db31995ee49f7103cd8f54462207b595e73559e2"},
+		"linux/arm64":  {"ffi-linux-arm64.zip", "liblivekit_ffi.so", "21d0a5aab38024017285b5450fa429834b2940d0ec942a262b3413894a656849"},
+		"darwin/amd64": {"ffi-macos-x86_64.zip", "liblivekit_ffi.dylib", "6fa6d97d78231b35fcd8e834c39f1a69bd86a736b9341d1f053ff88796827c2b"},
+		"darwin/arm64": {"ffi-macos-arm64.zip", "liblivekit_ffi.dylib", "d4433d15978203bee9fad351f599309f5b814dbb68f871d8a98575b0f233b5c5"},
 	}
 	a, ok := artifacts[goos+"/"+arch]
 	if !ok {
