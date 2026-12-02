@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -214,25 +215,58 @@ func TestPipelineAgentAlignedTranscriptKeepsTimingFromFramelessMessage(t *testin
 	}
 }
 
+func playAlignedReplyAfterAudioEnded(t *testing.T, ctx context.Context, speech *SpeechHandle) (*TTSGenerationData, *fakePipelinePlaybackController, error) {
+	t.Helper()
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	playback := &fakePipelinePlaybackController{}
+	session.SetAudioPlaybackController(playback)
+	agent := NewPipelineAgent(nil, nil, nil, &fakePipelineTTS{}, llm.NewChatContext())
+	syncer := NewTranscriptSynchronizer(0)
+	syncer.ExpectTimedText()
+	pub := &publishedTranscript{}
+	done := agent.forwardAgentOutputTranscription(session, syncer, pub)
+	syncer.PushTimedText(tts.TimedString{Text: "never played ", StartTime: 5, EndTime: 6})
+	audio := make(chan *model.AudioFrame)
+	close(audio)
+	ttsGen := &TTSGenerationData{AudioCh: audio, timedTextDone: closedChannel()}
+	_, err := agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, syncer, done, speech, pub)
+	return ttsGen, playback, err
+}
+
 func TestAlignedTranscriptCancelledAfterAudioEndsStoresNothingUnplayed(t *testing.T) {
 	for i := 0; i < 20; i++ {
-		session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
-		agent := NewPipelineAgent(nil, nil, nil, &fakePipelineTTS{}, llm.NewChatContext())
-		syncer := NewTranscriptSynchronizer(0)
-		syncer.ExpectTimedText()
-		pub := &publishedTranscript{}
-		done := agent.forwardAgentOutputTranscription(session, syncer, pub)
-		syncer.PushTimedText(tts.TimedString{Text: "never played ", StartTime: 5, EndTime: 6})
-		audio := make(chan *model.AudioFrame)
-		close(audio)
-		ttsGen := &TTSGenerationData{AudioCh: audio, timedTextDone: closedChannel()}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		_, _ = agent.playTTSGenerationWithTranscript(ctx, session, ttsGen, syncer, done, nil, pub)
+		ttsGen, playback, err := playAlignedReplyAfterAudioEnded(t, ctx, nil)
 
 		if ttsGen.PublishedTranscript != "" {
 			t.Fatalf("run %d: cancelled reply stored %q although none of its audio played", i, ttsGen.PublishedTranscript)
 		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run %d: error = %v, want context.Canceled", i, err)
+		}
+		if playback.clearCalls == 0 || playback.flushCalls != 0 {
+			t.Fatalf("run %d: clear=%d flush=%d, want the queued playback cleared, not flushed", i, playback.clearCalls, playback.flushCalls)
+		}
+	}
+}
+
+func TestAlignedTranscriptInterruptedAfterAudioEndsStoresNothingUnplayed(t *testing.T) {
+	speech := NewSpeechHandle(true, DefaultInputDetails())
+	if err := speech.Interrupt(false); err != nil {
+		t.Fatalf("Interrupt error = %v", err)
+	}
+
+	ttsGen, playback, err := playAlignedReplyAfterAudioEnded(t, context.Background(), speech)
+
+	if ttsGen.PublishedTranscript != "" {
+		t.Fatalf("interrupted reply stored %q although none of its audio played", ttsGen.PublishedTranscript)
+	}
+	if err != nil {
+		t.Fatalf("error = %v, want nil for an interrupted reply", err)
+	}
+	if playback.flushCalls != 0 {
+		t.Fatalf("flush calls = %d, want the interrupted playback not flushed", playback.flushCalls)
 	}
 }
