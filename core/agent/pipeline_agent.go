@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,17 +47,27 @@ type PipelineAgent struct {
 	vadSpeechStarted    bool
 	vadProvisionalStart time.Time
 	sttSpeechOpen       bool
+	turnAudioOrigin     time.Duration
 	vadStallTimeout     time.Duration
 	vadStallTimer       *time.Timer
 	sttStream           stt.RecognizeStream
 	lastSTTFrame        *model.AudioFrame
 	recovery            *sttRecoveryCoordinator
+	interruptionStream  atomic.Value
+	adaptiveFailed      atomic.Bool
 
 	rootCtx context.Context
 	ctx     context.Context
 	cancel  context.CancelFunc
 
 	PublishAudio func(ctx context.Context, frame *model.AudioFrame) error
+}
+
+func (va *PipelineAgent) getInterruptionStream() InterruptionStream {
+	if stream := va.interruptionStream.Load(); stream != nil {
+		return stream.(InterruptionStream)
+	}
+	return nil
 }
 
 type pipelineReplyOptions struct {
@@ -107,11 +118,27 @@ func (va *PipelineAgent) Start(ctx context.Context, s *AgentSession) error {
 	}
 	va.resetGenerationCtxLocked()
 	va.mu.Unlock()
+	if s != nil && s.Options.InterruptionMode == InterruptionModeAdaptive {
+		stream, err := s.Options.InterruptionDetector.Stream(ctx)
+		if err == nil && (stream == nil || (reflect.ValueOf(stream).Kind() == reflect.Ptr && reflect.ValueOf(stream).IsNil())) {
+			err = errors.New("adaptive interruption detector returned nil stream")
+		}
+		if err != nil {
+			s.Logger().Warnw("adaptive interruption unavailable; using VAD", err)
+			va.adaptiveFailed.Store(true)
+		} else {
+			va.interruptionStream.Store(stream)
+			go va.consumeInterruptionStream(ctx, stream)
+		}
+	}
 	if s != nil && s.Options.STTRecoveryFactory != nil {
 		va.recovery = newSTTRecoveryCoordinator(ctx, s.Options.STTRecoveryFactory)
 		go va.consumeSTTRecovery(ctx)
 	}
 
+	if s != nil {
+		va.turnAudioOrigin = s.turnStream.audioPosition()
+	}
 	go va.run(ctx)
 	return nil
 }
@@ -177,9 +204,6 @@ func (va *PipelineAgent) resetGenerationCtxUnlessPaused() {
 		if activity.hasActiveFalseInterruptionPause() {
 			return
 		}
-		if activity.bargeInGateGoverns() && va.session.AgentStateValue() == AgentStateSpeaking {
-			return
-		}
 	}
 	va.mu.Lock()
 	va.resetGenerationCtxLocked()
@@ -208,37 +232,6 @@ func (va *PipelineAgent) SetAudioInputHook(hook AudioInputHook) {
 		return
 	}
 	va.audioInputHook.Store(&hook)
-}
-
-func (va *PipelineAgent) FlushInputTranscription(ctx context.Context, duration time.Duration) error {
-	if va == nil {
-		return nil
-	}
-	va.mu.Lock()
-	stream := va.sttStream
-	shape := va.lastSTTFrame
-	va.mu.Unlock()
-	if stream == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if duration > 0 && shape != nil && shape.SampleRate > 0 && shape.NumChannels > 0 {
-		const silenceChunk = 200 * time.Millisecond
-		for remaining := duration; remaining > 0; remaining -= silenceChunk {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-			frame := audio.SilenceFrame(silenceChunk.Seconds(), shape.SampleRate, shape.NumChannels)
-			if err := stream.PushFrame(frame); err != nil {
-				return err
-			}
-		}
-	}
-	return stream.Flush()
 }
 
 func (va *PipelineAgent) ClearInputTranscription() error {
@@ -283,16 +276,13 @@ func streamableSTT(sttObj stt.STT, vadObj vad.VAD) (stt.STT, error) {
 	if sttObj == nil {
 		return nil, nil
 	}
-	if caps := sttObj.Capabilities(); caps.Streaming && caps.ProviderEndpointing {
-		return sttObj, nil
-	}
 	if sttObj.Capabilities().Streaming {
-		return stt.NewTurnSplittingSTT(sttObj, 0), nil
+		return sttObj, nil
 	}
 	if vadObj == nil {
 		return nil, fmt.Errorf("the STT (%s) does not support streaming, add a VAD to the AgentTask/VoiceAgent to enable streaming. Or manually wrap your STT in a stt.StreamAdapter", sttObj.Label())
 	}
-	return stt.NewTurnSplittingSTT(stt.NewStreamAdapter(sttObj, vadObj), 0), nil
+	return stt.NewStreamAdapter(sttObj, vadObj), nil
 }
 
 func seedSTTStreamTiming(stream stt.RecognizeStream) {
@@ -333,19 +323,27 @@ func (va *PipelineAgent) chatContext() (*llm.ChatContext, *sync.Mutex) {
 
 func (va *PipelineAgent) run(ctx context.Context) {
 	defer func() {
+		if stream := va.getInterruptionStream(); stream != nil {
+			_ = stream.Close()
+		}
+	}()
+	defer func() {
 		if va.recovery != nil {
 			va.recovery.Close()
 		}
 	}()
 	va.session.Logger().Infow("PipelineAgent started")
 
+	va.mu.Lock()
+	vadProvider, sttProvider := va.vad, va.stt
+	va.mu.Unlock()
 	var vadStream vad.VADStream
-	if va.vad != nil {
-		stream, err := va.vad.Stream(ctx)
+	if vadProvider != nil {
+		stream, err := vadProvider.Stream(ctx)
 		if err != nil {
 			if !isSpeechStreamShutdownError(va.session, err) {
-				va.logVADError("failed to start VAD stream", err, va.vad, "vad_stream_start")
-				va.emitError(err, va.vad)
+				va.logVADError("failed to start VAD stream", err, vadProvider, "vad_stream_start")
+				va.emitError(err, vadProvider)
 			}
 			return
 		}
@@ -356,8 +354,8 @@ func (va *PipelineAgent) run(ctx context.Context) {
 		va.mu.Unlock()
 		defer func() {
 			if err := vadStream.Close(); err != nil && !isSpeechStreamShutdownError(va.session, err) {
-				va.logVADError("failed to close VAD stream", err, va.vad, "vad_stream_close")
-				va.emitError(err, va.vad)
+				va.logVADError("failed to close VAD stream", err, vadProvider, "vad_stream_close")
+				va.emitError(err, vadProvider)
 			}
 			va.mu.Lock()
 			if va.vadStream == vadStream {
@@ -370,28 +368,28 @@ func (va *PipelineAgent) run(ctx context.Context) {
 	}
 
 	var sttStream stt.RecognizeStream
-	if va.stt != nil {
-		sttObj, err := streamableSTT(va.stt, va.vad)
+	if sttProvider != nil {
+		sttObj, err := streamableSTT(sttProvider, vadProvider)
 		if err != nil {
 			if !isSpeechStreamShutdownError(va.session, err) {
-				va.logSTTError("failed to prepare STT stream", err, va.stt, "stt_stream_prepare")
+				va.logSTTError("failed to prepare STT stream", err, sttProvider, "stt_stream_prepare")
 				label := "stt"
-				if va.stt != nil {
-					label = va.stt.Label()
+				if sttProvider != nil {
+					label = sttProvider.Label()
 				}
-				va.emitError(stt.NewSTTError(label, err, false), va.stt)
+				va.emitError(stt.NewSTTError(label, err, false), sttProvider)
 			}
 			return
 		}
 		stream, err := sttObj.Stream(ctx, "")
 		if err != nil {
 			if !isSpeechStreamShutdownError(va.session, err) {
-				va.logSTTError("failed to start STT stream", err, va.stt, "stt_stream_start")
+				va.logSTTError("failed to start STT stream", err, sttProvider, "stt_stream_start")
 				label := "stt"
-				if va.stt != nil {
-					label = va.stt.Label()
+				if sttProvider != nil {
+					label = sttProvider.Label()
 				}
-				va.emitError(stt.NewSTTError(label, err, false), va.stt)
+				va.emitError(stt.NewSTTError(label, err, false), sttProvider)
 			}
 			return
 		}
@@ -415,22 +413,32 @@ func (va *PipelineAgent) run(ctx context.Context) {
 			if frame == nil {
 				continue
 			}
+			if va.session != nil {
+				if err := va.session.turnStream.push(frame); err != nil {
+					va.session.Logger().Warnw("turn detector audio input failed", err)
+				}
+			}
 			if vadStream != nil {
 				if err := vadStream.PushFrame(frame); err != nil {
 					if !isSpeechStreamShutdownError(va.session, err) {
-						va.logVADError("VAD push frame failed", err, va.vad, "vad_push_frame")
-						va.emitError(err, va.vad)
+						va.logVADError("VAD push frame failed", err, vadProvider, "vad_push_frame")
+						va.emitError(err, vadProvider)
 					}
+				}
+			}
+			if stream := va.getInterruptionStream(); stream != nil && !va.adaptiveFailed.Load() {
+				if err := stream.PushFrame(frame); err != nil {
+					va.fallbackAdaptiveInterruption(err)
 				}
 			}
 			if err := va.pushSTTFrame(frame); err != nil {
 				if !isSpeechStreamShutdownError(va.session, err) {
-					va.logSTTError("STT push frame failed", err, va.stt, "stt_push_frame")
+					va.logSTTError("STT push frame failed", err, sttProvider, "stt_push_frame")
 					label := "stt"
-					if va.stt != nil {
-						label = va.stt.Label()
+					if sttProvider != nil {
+						label = sttProvider.Label()
 					}
-					va.emitError(stt.NewSTTError(label, err, false), va.stt)
+					va.emitError(stt.NewSTTError(label, err, false), sttProvider)
 				}
 			}
 		}
@@ -524,6 +532,11 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 		}
 		activity := session.currentActivity()
 
+		if ev != nil && va.turnAudioOrigin != 0 {
+			adjusted := *ev
+			adjusted.Timestamp += va.turnAudioOrigin.Seconds()
+			ev = &adjusted
+		}
 		if ev.Type == vad.VADEventStartOfSpeech {
 			va.mu.Lock()
 			va.vadSpeechStarted = true
@@ -556,7 +569,6 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 				continue
 			}
 			va.session.Logger().Infow("User stopped speaking")
-			va.finalizeActiveSTTStream(0)
 			if activity != nil {
 				activity.OnEndOfSpeech(ev)
 				if !session.isTearingDown() && (ctx == nil || ctx.Err() == nil) {
@@ -577,35 +589,6 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 				activity.OnVADInferenceDone(ev)
 			}
 		}
-	}
-}
-
-func (va *PipelineAgent) finalizeActiveSTTStream(silenceDuration time.Duration) {
-	if va == nil {
-		return
-	}
-	va.mu.Lock()
-	stream := va.sttStream
-	sttObj := va.stt
-	ctx := va.ctx
-	va.mu.Unlock()
-	if stream == nil {
-		return
-	}
-	var err error
-	if silenceDuration > 0 {
-		err = va.FlushInputTranscription(ctx, silenceDuration)
-	} else {
-		err = stream.Flush()
-	}
-
-	if err != nil && !isSpeechStreamShutdownError(va.session, err) {
-		va.logSTTError("failed to finalize STT stream after VAD end-of-speech", err, sttObj, "stt_stream_finalize")
-		label := "stt"
-		if sttObj != nil {
-			label = sttObj.Label()
-		}
-		va.emitError(stt.NewSTTError(label, err, false), sttObj)
 	}
 }
 
@@ -684,7 +667,6 @@ func (va *PipelineAgent) onVADStall() {
 	if va.vadSpeechUnconfirmed(session.currentActivity()) {
 		return
 	}
-	va.finalizeActiveSTTStream(2 * time.Second)
 	if activity := session.currentActivity(); activity != nil && !session.isTearingDown() {
 		activity.onSyntheticEndOfSpeech()
 		return
@@ -719,7 +701,15 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 				activity.noteSTTRequestID(ev.RequestID)
 			}
 		}
-		ev = stt.AlignSpeechEventTiming(ev, stream)
+		// Only aligned providers may turn relative transcript offsets into
+		// absolute speech anchors. All providers retain their receipt timestamp.
+		var timingStream stt.RecognizeStream
+		va.mu.Lock()
+		if va.stt != nil && va.stt.Capabilities().AlignedTranscript != "" {
+			timingStream = stream
+		}
+		va.mu.Unlock()
+		ev = stt.AlignSpeechEventTiming(ev, timingStream)
 
 		if ev.Type == stt.SpeechEventRecognitionUsage {
 			va.emitSTTMetrics(ev)
@@ -1068,6 +1058,12 @@ func (va *PipelineAgent) OnSpeechScheduled(ctx context.Context, speech *SpeechHa
 		if speech.Generation.AssistantMessage != nil {
 			assistantMetrics = speech.Generation.AssistantMessage.Metrics
 		}
+		if ttsGen != nil && (ttsGen.TTFBSet || ttsGen.TTFB > 0) {
+			if assistantMetrics == nil {
+				assistantMetrics = make(map[string]any)
+			}
+			assistantMetrics["tts_node_ttfb"] = ttsGen.TTFB.Seconds()
+		}
 		assistantMetrics = addAssistantSpeechMetrics(ctx, session, assistantMetrics, ttsGen, speech.Generation.UserMessage, speech.IsInterrupted())
 		if speech.Generation.AssistantMessage != nil {
 			speech.Generation.AssistantMessage.Metrics = assistantMetrics
@@ -1080,40 +1076,14 @@ func (va *PipelineAgent) OnSpeechScheduled(ctx context.Context, speech *SpeechHa
 			}
 			if forwardedText != "" && speech.Generation.AssistantMessage != nil {
 				speech.Generation.AssistantMessage.Interrupted = speech.IsInterrupted()
-				if ttsGen != nil && (ttsGen.TTFBSet || ttsGen.TTFB > 0) {
-					if speech.Generation.AssistantMessage.Metrics == nil {
-						speech.Generation.AssistantMessage.Metrics = make(map[string]any)
-					}
-					speech.Generation.AssistantMessage.Metrics["tts_node_ttfb"] = ttsGen.TTFB.Seconds()
-				}
-				started, stopped := 0.0, 0.0
-				if ttsGen != nil {
-					started, stopped = ttsGen.StartedSpeakingAt, ttsGen.StoppedSpeakingAt
-				}
+				speech.Generation.AssistantMessage.Content = []llm.ChatContent{{Text: forwardedText}}
 				chatCtx, chatMu := va.chatContext()
 				chatMu.Lock()
-				committed := commitAssistantWithWeave(chatCtx, speech, started, stopped,
-					llm.ChatMessageArgs{Text: forwardedText, Interrupted: speech.IsInterrupted()},
-					speech.Generation.AssistantMessage)
+				insertChatItemIfMissing(chatCtx, speech.Generation.AssistantMessage)
 				chatMu.Unlock()
-				logWovenCommit(session, committed, started, stopped)
-				for _, item := range committed {
-					if m, ok := item.(*llm.ChatMessage); ok && m.TranscriptOnly {
-						continue // fallback record: no live emit, matches recordTranscriptOnlyUserMessage
-					}
-					addSpeechChatItemIfMissing(speech, item)
-					session.EmitConversationItemAdded(item)
-				}
+				addSpeechChatItemIfMissing(speech, speech.Generation.AssistantMessage)
+				session.EmitConversationItemAdded(speech.Generation.AssistantMessage)
 			}
-		}
-		if cps := speech.takeBackchannelCheckpoints(); len(cps) > 0 {
-			// Speech ended without a weavable commit: record the parked
-			// backchannels transcript-only so they aren't lost.
-			chatCtx, chatMu := va.chatContext()
-			chatMu.Lock()
-			insertTranscriptOnlyCheckpoints(chatCtx, cps)
-			chatMu.Unlock()
-			session.Logger().Infow("backchannel_weave.stranded_fallback", "count", len(cps))
 		}
 		_ = speech.MarkGenerationDone()
 		session.UpdateAgentState(AgentStateListening)
@@ -1487,36 +1457,16 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 				args.Extra = genData.GeneratedExtra
 			}
 			args.Metrics = metrics
-			started, stopped := 0.0, 0.0
-			if ttsGen != nil {
-				started, stopped = ttsGen.StartedSpeakingAt, ttsGen.StoppedSpeakingAt
-			}
 			activeChatMu.Lock()
-			committed := commitAssistantWithWeave(activeChatCtx, opts.SpeechHandle, started, stopped, args, nil)
+			msg := activeChatCtx.AddMessage(args)
 			activeChatMu.Unlock()
-			logWovenCommit(session, committed, started, stopped)
-			for _, item := range committed {
-				if m, ok := item.(*llm.ChatMessage); ok && m.TranscriptOnly {
-					// fallback backchannel record: transcript-only, no live emit —
-					// same contract as recordTranscriptOnlyUserMessage.
-					continue
-				}
-				session.EmitConversationItemAdded(item)
-				if opts.SpeechHandle != nil {
-					opts.SpeechHandle.AddChatItems(item)
-				}
+			session.EmitConversationItemAdded(msg)
+			if opts.SpeechHandle != nil {
+				opts.SpeechHandle.AddChatItems(msg)
 			}
 		}
 
 		if opts.SpeechHandle != nil {
-			// Drain checkpoints that could not be woven — nothing committed, or parked in the race
-			// window after the commit's drain. Record transcript-only so none is silently lost.
-			if cps := opts.SpeechHandle.takeBackchannelCheckpoints(); len(cps) > 0 {
-				activeChatMu.Lock()
-				insertTranscriptOnlyCheckpoints(activeChatCtx, cps)
-				activeChatMu.Unlock()
-				session.Logger().Infow("backchannel_weave.stranded_fallback", "count", len(cps))
-			}
 			_ = opts.SpeechHandle.MarkGenerationDone()
 		}
 		closeReplyDone()
@@ -2607,9 +2557,8 @@ func (va *PipelineAgent) forwardTextToTranscriptSynchronizer(ctx context.Context
 	return out, done
 }
 
-// publishedTranscript collects the caption text a transcription forwarder actually emitted.
-// Written only by that goroutine, so it is safe to read once the forwarder's done channel
-// closes — which every playTTSGenerationWithTranscript return path waits for.
+// publishedTranscript collects emitted caption text for interrupted reply history.
+// Read it only after the transcription forwarder finishes.
 type publishedTranscript struct{ text string }
 
 func (va *PipelineAgent) forwardAgentOutputTranscription(session *AgentSession, syncer *TranscriptSynchronizer, pub *publishedTranscript) <-chan struct{} {
