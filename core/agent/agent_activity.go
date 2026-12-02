@@ -866,7 +866,6 @@ func (a *AgentActivity) userTurnDecisionPending() bool {
 	if _, ok := a.pendingEOUDetection(); ok {
 		return true
 	}
-	// ponytail: not pendingUserTranscriptPresent; in manual/realtime modes nothing clears it, so every resume would wait for the cap
 	return a.pendingUserTurnCompletion()
 }
 
@@ -3173,8 +3172,6 @@ func (a *AgentActivity) resumeFalseInterruptionFor(paused *pausedSpeechInfo, tim
 	if a.commitHeldBargeIn() {
 		return
 	}
-	// Resuming while end of turn is still being decided lets completeUserTurn cut the
-	// speech again (audible stop-start). Wait for the decision, up to a cap.
 	hold := time.Duration((a.Session.Options.MaxEndpointingDelay + a.Session.Options.FalseInterruptionTimeout) * float64(time.Second))
 	if a.userTurnDecisionPending() && time.Since(paused.pausedAt) < hold {
 		a.falseInterruptionMu.Lock()
