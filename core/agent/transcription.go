@@ -12,13 +12,12 @@ import (
 	"github.com/cavos-io/rtp-agent/core/tts"
 )
 
-// timedTextSource is where an aligned segment's caption comes from, decided by the first TTS text.
 type timedTextSource int
 
 const (
-	timedTextUndecided timedTextSource = iota // no TTS text yet: pace the LLM text, held back
-	timedTextWords                            // TTS word timings release the caption
-	timedTextPaced                            // TTS text without usable timing, paced like plain text
+	timedTextUndecided timedTextSource = iota
+	timedTextWords
+	timedTextPaced
 )
 
 // TranscriptSynchronizer drip-feeds text to match the playout speed of audio.
@@ -38,13 +37,12 @@ type TranscriptSynchronizer struct {
 	yieldedTextDur time.Duration
 	speakingRate   float64 // syllables per second
 
-	// Aligned mode (ExpectTimedText): the TTS's timed text replaces the LLM text as the caption.
 	expectTimed bool
 	timedSource timedTextSource
-	timedWords  []tts.TimedString // not yet released: StartTime is still ahead of playout
+	timedWords  []tts.TimedString
 	lastStart   float64
-	shadow      string // paced LLM text held back while the TTS text source is undecided
-	fallback    string // why an aligned segment was not word-timed; "" when it was
+	shadow      string
+	fallback    string
 
 	closed      bool
 	interrupted bool
@@ -116,17 +114,12 @@ func (s *TranscriptSynchronizer) EventCh() <-chan string {
 	return s.eventCh
 }
 
-// ExpectTimedText makes the TTS's timed text the caption source for this segment. Word timings
-// release each word once playout reaches its start; TTS text without them is paced like plain
-// text. Until the first TTS text arrives the LLM text is paced but held back, and it is what
-// the segment stores if no TTS text ever arrives.
 func (s *TranscriptSynchronizer) ExpectTimedText() {
 	s.mu.Lock()
 	s.expectTimed = true
 	s.mu.Unlock()
 }
 
-// PushTimedText adds TTS text in playout order. It never blocks, so the TTS stream is never held.
 func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,7 +139,6 @@ func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
 		s.timedWords = append(s.timedWords, ts)
 	case timedTextWords:
 		if timed && ts.StartTime < s.lastStart {
-			// A restarted clock (per-message timestamps) would release words early.
 			rest := ts.Text
 			if len(s.timedWords) > 0 {
 				rest = joinTimedText(s.timedWords) + ts.Text
@@ -158,7 +150,7 @@ func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
 		if timed {
 			s.lastStart = ts.StartTime
 		} else {
-			ts.StartTime = max(ts.StartTime, s.lastStart) // never before the word ahead of it
+			ts.StartTime = max(ts.StartTime, s.lastStart)
 		}
 		s.timedWords = append(s.timedWords, ts)
 	case timedTextPaced:
@@ -173,8 +165,6 @@ func (s *TranscriptSynchronizer) paceTTSTextLocked(text, reason string, yielded 
 	s.yieldedTextDur = yielded
 }
 
-// TimedTextFallback reports why an aligned segment was not word-timed ("" when it was, or when
-// timed text was not expected). Read it after EventCh closes.
 func (s *TranscriptSynchronizer) TimedTextFallback() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -199,7 +189,7 @@ func (s *TranscriptSynchronizer) Interrupt() {
 	for {
 		select {
 		case text := <-s.textCh:
-			if s.timedSource == timedTextUndecided { // TTS text, once it arrived, is the caption
+			if s.timedSource == timedTextUndecided {
 				s.textBuffer += text
 			}
 		default:
@@ -219,9 +209,6 @@ func (s *TranscriptSynchronizer) Interrupt() {
 	}
 }
 
-// remainingLocked is the text still owed when syncing stops: everything on a played-out segment,
-// nothing unheard on a discarded one. An aligned segment that got no TTS text owes its paced
-// LLM prefix, so turning aligned on never stores less than leaving it off.
 func (s *TranscriptSynchronizer) remainingLocked() string {
 	switch {
 	case s.timedSource == timedTextWords:
@@ -307,7 +294,6 @@ func (s *TranscriptSynchronizer) run() {
 				return
 			}
 			s.mu.Lock()
-			// Once TTS text is the caption source, the LLM text is no longer needed.
 			if s.interrupted || s.timedSource != timedTextUndecided {
 				s.mu.Unlock()
 				continue
@@ -342,9 +328,6 @@ func (s *TranscriptSynchronizer) run() {
 	}
 }
 
-// heardLocked is how much of the pushed audio has played. Audio is pushed a whole provider
-// chunk at a time, ahead of playout, so it is capped by the playout clock: text must not run
-// ahead of what the caller has heard.
 func (s *TranscriptSynchronizer) heardLocked() time.Duration {
 	var played time.Duration
 	if s.playedFor != nil {
@@ -355,7 +338,6 @@ func (s *TranscriptSynchronizer) heardLocked() time.Duration {
 	return min(s.playedAudioDur, played)
 }
 
-// nextCaption is the text due on this tick.
 func (s *TranscriptSynchronizer) nextCaption() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,13 +356,12 @@ func (s *TranscriptSynchronizer) nextCaption() string {
 	}
 	toEmit := s.pacedLocked(heard)
 	if s.expectTimed && s.timedSource == timedTextUndecided {
-		s.shadow += toEmit // not shown until no TTS text turns up
+		s.shadow += toEmit
 		return ""
 	}
 	return toEmit
 }
 
-// pacedLocked takes from textBuffer the words that the heard time covers at speakingRate.
 func (s *TranscriptSynchronizer) pacedLocked(heard time.Duration) string {
 	if s.textBuffer == "" {
 		return ""

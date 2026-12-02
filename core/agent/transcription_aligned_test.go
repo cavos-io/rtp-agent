@@ -11,13 +11,12 @@ import (
 	"github.com/cavos-io/rtp-agent/core/tts"
 )
 
-// newAlignedTestSynchronizer expects TTS-timed text and plays from a clock the test moves.
 func newAlignedTestSynchronizer(rate float64) (*TranscriptSynchronizer, *atomic.Int64) {
 	var played atomic.Int64
 	syncer := NewTranscriptSynchronizer(rate)
 	syncer.ExpectTimedText()
 	syncer.SetPlayoutClock(func() time.Duration { return time.Duration(played.Load()) })
-	syncer.PushAudio(&model.AudioFrame{SampleRate: 1000, SamplesPerChannel: 3000}) // 3 s pushed
+	syncer.PushAudio(&model.AudioFrame{SampleRate: 1000, SamplesPerChannel: 3000})
 	return syncer, &played
 }
 
@@ -54,13 +53,11 @@ func pushTimedWords(syncer *TranscriptSynchronizer, words ...string) {
 	}
 }
 
-// Aligned words are released only once playout reaches their start, and an interrupt stores
-// exactly what was released.
 func TestAlignedTranscriptHeldUntilPlayout(t *testing.T) {
 	syncer, played := newAlignedTestSynchronizer(0)
 	pushTimedWords(syncer, "satu ", "dua ", "tiga ")
 
-	assertNoTranscriptEvent(t, syncer, 150*time.Millisecond) // nothing played yet: "satu " at 0 s is not out
+	assertNoTranscriptEvent(t, syncer, 150*time.Millisecond)
 	played.Store(int64(1500 * time.Millisecond))
 	time.Sleep(200 * time.Millisecond)
 	syncer.Discard()
@@ -85,14 +82,13 @@ func TestAlignedTranscriptCloseFlushesPlayedOutSegment(t *testing.T) {
 	}
 }
 
-// With no TTS text at all, aligned mode must store no less than the paced caption would.
 func TestAlignedTranscriptFallsBackToPacedWithoutTimings(t *testing.T) {
 	syncer, played := newAlignedTestSynchronizer(4)
-	syncer.PushText("satu tiga lima enam ") // 2 syllables per word at 4 syll/s: 2 words per second
+	syncer.PushText("satu tiga lima enam ")
 	waitForTranscriptBuffer(t, syncer, "satu tiga lima enam ")
 	played.Store(int64(time.Second))
 
-	assertNoTranscriptEvent(t, syncer, 250*time.Millisecond) // undecided: the paced caption is held back
+	assertNoTranscriptEvent(t, syncer, 250*time.Millisecond)
 	syncer.Discard()
 
 	if got := drainTranscript(t, syncer); got != "satu tiga " {
@@ -115,8 +111,6 @@ func TestAlignedTranscriptFallbackCloseFlushesOriginalText(t *testing.T) {
 	}
 }
 
-// Sentence-level TTS text (StreamAdapter: start time only) has no word timing, so it is paced
-// like plain text rather than released at its sentence start.
 func TestAlignedTranscriptPacesUntimedTTSText(t *testing.T) {
 	syncer, played := newAlignedTestSynchronizer(4)
 	syncer.PushText("original ")
@@ -133,8 +127,6 @@ func TestAlignedTranscriptPacesUntimedTTSText(t *testing.T) {
 	}
 }
 
-// Timestamps that restart (per-message instead of per-context) would release words early;
-// the segment drops to pacing instead.
 func TestAlignedTranscriptBackwardTimingFallsBackToPaced(t *testing.T) {
 	syncer, played := newAlignedTestSynchronizer(4)
 	pushTimedWords(syncer, "satu ", "dua ")
@@ -165,8 +157,6 @@ func TestTranscriptSynchronizerIgnoresTimedTextUnlessExpected(t *testing.T) {
 	}
 }
 
-// ElevenLabs sends the last word's timing on a frame-less final message; it must still reach
-// the caption, or every aligned reply loses its last word.
 func TestPipelineAgentAlignedTranscriptKeepsTimingFromFramelessMessage(t *testing.T) {
 	l := &fakeGenerationLLM{stream: &fakeGenerationLLMStream{chunks: []*llm.ChatChunk{
 		{Delta: &llm.ChoiceDelta{Content: "Halo, apa kabar?"}},
@@ -177,7 +167,7 @@ func TestPipelineAgentAlignedTranscriptKeepsTimingFromFramelessMessage(t *testin
 		stream: &fakePipelineTTSStream{
 			frames: []*model.AudioFrame{
 				{Data: make([]byte, 4000), SampleRate: 1000, NumChannels: 1, SamplesPerChannel: 2000},
-				nil, // final message: timing only
+				nil,
 			},
 			timedTranscripts: [][]tts.TimedString{
 				{{Text: "Halo, ", StartTime: 0.0, EndTime: 0.4}},

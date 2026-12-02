@@ -5,19 +5,16 @@ import (
 	"time"
 )
 
-// An interrupt after a pause must judge played time without the pause. Counting it made the
-// elapsed time exceed the written audio, which handed the commit RoomIO's asynchronous caption
-// copy (fed through a droppable event channel) instead of the synchronizer's published caption.
 func TestRoomIOFinishPlaybackLeavesPausedTimeOut(t *testing.T) {
 	rio := &RoomIO{}
 	rio.notifyPlaybackStarted()
 	rio.setPlaybackTranscript("caption copy ", false)
 	rio.mu.Lock()
-	rio.playbackPosition = 300 * time.Millisecond // written audio
+	rio.playbackPosition = 300 * time.Millisecond
 	rio.mu.Unlock()
 
 	rio.PauseAudioOutput()
-	time.Sleep(400 * time.Millisecond) // longer than the written audio
+	time.Sleep(400 * time.Millisecond)
 	rio.finishPlayback(true, "")
 
 	ev := rio.lastPlaybackEvent
@@ -29,7 +26,6 @@ func TestRoomIOFinishPlaybackLeavesPausedTimeOut(t *testing.T) {
 	}
 }
 
-// A pause that ended before the next reply started is not charged to that reply.
 func TestRoomIOFinishPlaybackIgnoresPauseBeforeStart(t *testing.T) {
 	rio := &RoomIO{}
 	rio.PauseAudioOutput()

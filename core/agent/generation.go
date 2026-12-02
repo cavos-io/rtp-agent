@@ -612,7 +612,7 @@ type TTSGenerationData struct {
 	PublishedTranscript string
 	playbackTiming      *playbackTiming
 	stopPlaybackTiming  func()
-	timedTextDone       <-chan struct{} // aligned mode: TimedTextCh fully handed to the synchronizer
+	timedTextDone       <-chan struct{}
 }
 
 type TTSInferenceOptions struct {
@@ -1225,7 +1225,6 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 				if audio == nil {
 					continue
 				}
-				// Providers may time the last word on a frame-less final message.
 				for _, timedText := range audio.TimedTranscript {
 					select {
 					case data.TimedTextCh <- timedText:
