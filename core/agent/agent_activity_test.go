@@ -5759,6 +5759,24 @@ func lastUserMessageMetrics(t *testing.T, agent *Agent) map[string]any {
 	return nil
 }
 
+func TestAgentActivityUserMessageCarriesEOUMetadata(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	if _, err := activity.completeUserTurn(context.Background(), EndOfTurnInfo{NewTranscript: "halo", TranscriptConfidence: 1, SkipReply: true}); err != nil {
+		t.Fatalf("completeUserTurn error = %v", err)
+	}
+	metadata, ok := lastUserMessageMetrics(t, agent)["eou_metadata"].(map[string]any)
+	if !ok || metadata[modelProviderMetricKey] != string(TurnDetectionModeManual) || metadata[modelNameMetricKey] != "unknown" {
+		t.Fatalf("eou_metadata = %#v, want provider %q model unknown", metadata, TurnDetectionModeManual)
+	}
+}
+
 func TestAgentActivitySkipReplyCommitKeepsStaleSpeechAnchor(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual
