@@ -229,6 +229,7 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 				return r.failSession(s, errors.New("missing input stream"))
 			}
 			r.streams[s.stream] = s
+			s.selectPreConnect(sid)
 			if !s.subscribedOnce {
 				s.preConnectAdvertised.Store(s.microphonePreConnect[sid])
 				s.subscribedOnce = true

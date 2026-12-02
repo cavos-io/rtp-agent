@@ -36,7 +36,7 @@ type Session struct {
 	preConnectEnabled                     bool
 	preConnectComplete                    bool
 	preConnectTimeout                     time.Duration
-	preConnectReader                      *preConnectReader
+	preConnectReaders                     map[string]*preConnectReader
 	preConnectAudio                       chan PreConnectAudio
 	participants                          map[string]bool // protected by mu
 	departures                            chan string
@@ -525,8 +525,10 @@ func (r *Runtime) run() {
 	for {
 		var err error
 		for s := range r.sessions {
-			if reader := s.preConnectReader; reader != nil && (s.preConnectStopped.Load() || !time.Now().Before(reader.deadline)) {
-				s.stopPreConnect()
+			for sid, reader := range s.preConnectReaders {
+				if s.preConnectStopped.Load() || !time.Now().Before(reader.deadline) {
+					s.discardPreConnect(sid)
+				}
 			}
 			for _, reader := range s.chatReaders {
 				if !time.Now().Before(reader.deadline) {
