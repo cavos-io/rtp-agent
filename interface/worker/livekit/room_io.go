@@ -389,7 +389,7 @@ type RoomIO struct {
 	playbackFinishedCount        int
 	playbackPosition             time.Duration
 	playbackStartedAt            time.Time
-	playbackPaused               time.Duration // closed output pauses since playbackStartedAt
+	playbackPaused               time.Duration
 	playbackAudioFrames          int
 	playbackAudioBytes           int
 	playbackAudioEncoded         int
@@ -410,7 +410,7 @@ type RoomIO struct {
 	nextRoomEventListenerID      uint64
 
 	audioOutputPaused        bool
-	audioOutputPausedAt      time.Time // start of the open pause; zero when not paused
+	audioOutputPausedAt      time.Time
 	audioOutputWaiters       []chan audioOutputWaitResult
 	audioOutputCarry         []byte
 	audioOutputDeadline      time.Time
@@ -2584,7 +2584,6 @@ func (rio *RoomIO) PauseAudioOutput() {
 	rio.mu.Unlock()
 }
 
-// openPlaybackPauseLocked is the part of the open pause that falls inside the current playback.
 func (rio *RoomIO) openPlaybackPauseLocked(now time.Time) time.Duration {
 	if rio.audioOutputPausedAt.IsZero() || rio.playbackStartedAt.IsZero() {
 		return 0
@@ -2811,8 +2810,6 @@ func (rio *RoomIO) finishPlayback(interrupted bool, synchronizedTranscript strin
 	playbackPosition := rio.playbackPosition
 	fullPlaybackPosition := playbackPosition
 	if interrupted && !rio.playbackStartedAt.IsZero() {
-		// Paused time is not played time; counting it would also hand the commit RoomIO's
-		// asynchronous caption copy instead of the published caption below.
 		now := time.Now()
 		elapsed := max(now.Sub(rio.playbackStartedAt)-rio.playbackPaused-rio.openPlaybackPauseLocked(now), 0)
 		if elapsed < playbackPosition {

@@ -2445,8 +2445,6 @@ func (va *PipelineAgent) playTTSGenerationWithTranscript(ctx context.Context, se
 			return ttsGen, ctx.Err()
 		case f, ok := <-ttsGen.AudioCh:
 			if !ok {
-				// Played out: every timed word was heard, so let the last ones reach the synchronizer.
-				// TimedTextCh closes before AudioCh on both inference paths.
 				if ttsGen.timedTextDone != nil {
 					select {
 					case <-ttsGen.timedTextDone:
@@ -2654,9 +2652,6 @@ func (va *PipelineAgent) forwardAgentOutputTranscription(session *AgentSession, 
 	return done
 }
 
-// forwardTimedTextToTranscriptSynchronizer hands the TTS's timed text to the synchronizer, which
-// holds each word until playout reaches it. It reads eagerly so the TTS stream never stalls on
-// a full TimedTextCh, and its done channel closes once TimedTextCh closes.
 func forwardTimedTextToTranscriptSynchronizer(timedTextCh <-chan tts.TimedString, syncer *TranscriptSynchronizer) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {

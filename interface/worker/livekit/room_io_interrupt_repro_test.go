@@ -469,9 +469,6 @@ func TestLLMReplyAfterInterruptedReplyIsPublished(t *testing.T) {
 	}
 }
 
-// timedMarkedTTS is markedTTS with provider word timings: the reply's words are spread evenly
-// over its audio, and each chunk carries the timings of the words that start inside it, so a
-// multi-second chunk delivers its words seconds before they are played (as ElevenLabs does).
 type timedMarkedTTS struct{ markedTTS }
 
 func (m *timedMarkedTTS) Capabilities() tts.TTSCapabilities {
@@ -508,8 +505,6 @@ func (s *timedMarkedTTSStream) Next() (*tts.SynthesizedAudio, error) {
 	return audio, nil
 }
 
-// With provider word timings the stored text follows the heard audio to within a word, for
-// small frames and for multi-second chunks whose timings arrive long before playout.
 func TestLLMReplyInterruptWithAlignedTranscriptStoresHeardWords(t *testing.T) {
 	cases := map[string]struct{ chunk, playFor time.Duration }{
 		"20ms frames, cut early": {20 * time.Millisecond, 3 * time.Second},
