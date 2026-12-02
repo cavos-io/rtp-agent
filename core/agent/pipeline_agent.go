@@ -2451,6 +2451,17 @@ func (va *PipelineAgent) playTTSGenerationWithTranscript(ctx context.Context, se
 					case <-ctx.Done():
 					}
 				}
+				if ctx.Err() != nil {
+					transcriptSync.Discard()
+					<-transcriptionDone
+					va.clearAssistantPlayback(session)
+					return ttsGen, ctx.Err()
+				}
+				if speech != nil && speech.IsInterrupted() {
+					transcriptSync.Discard()
+					<-transcriptionDone
+					return ttsGen, nil
+				}
 				transcriptSync.Close()
 				<-transcriptionDone
 				va.flushAssistantPlayback(session)
