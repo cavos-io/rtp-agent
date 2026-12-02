@@ -127,7 +127,7 @@ func TestAlignedTranscriptPacesUntimedTTSText(t *testing.T) {
 	}
 }
 
-func TestAlignedTranscriptBackwardTimingFallsBackToPaced(t *testing.T) {
+func TestAlignedTranscriptBackwardTimingRebasesRestartedWords(t *testing.T) {
 	syncer, played := newAlignedTestSynchronizer(4)
 	pushTimedWords(syncer, "satu ", "dua ")
 	played.Store(int64(1500 * time.Millisecond))
@@ -141,6 +141,23 @@ func TestAlignedTranscriptBackwardTimingFallsBackToPaced(t *testing.T) {
 	}
 	if reason := syncer.TimedTextFallback(); reason != "timing_backwards" {
 		t.Fatalf("fallback reason = %q, want timing_backwards", reason)
+	}
+}
+
+func TestAlignedTranscriptBackwardTimingKeepsQueuedWordsGated(t *testing.T) {
+	syncer, played := newAlignedTestSynchronizer(4)
+	syncer.PushAudio(&model.AudioFrame{SampleRate: 1000, SamplesPerChannel: 9000})
+	syncer.PushTimedText(tts.TimedString{Text: "one ", StartTime: 0, EndTime: 1})
+	syncer.PushTimedText(tts.TimedString{Text: "future ", StartTime: 8, EndTime: 9})
+	played.Store(int64(200 * time.Millisecond))
+	time.Sleep(150 * time.Millisecond)
+	syncer.PushTimedText(tts.TimedString{Text: "next ", StartTime: 0, EndTime: 1})
+	played.Store(int64(300 * time.Millisecond))
+	time.Sleep(200 * time.Millisecond)
+	syncer.Discard()
+
+	if got := drainTranscript(t, syncer); got != "one " {
+		t.Fatalf("transcript after a timing restart = %q, want only the word whose start was played", got)
 	}
 }
 

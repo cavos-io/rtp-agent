@@ -41,6 +41,8 @@ type TranscriptSynchronizer struct {
 	timedSource timedTextSource
 	timedWords  []tts.TimedString
 	lastStart   float64
+	maxEnd      float64
+	timeOffset  float64
 	shadow      string
 	fallback    string
 
@@ -130,39 +132,37 @@ func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
 	switch s.timedSource {
 	case timedTextUndecided:
 		if !timed {
-			s.paceTTSTextLocked(ts.Text, "untimed_tts_text", 0)
+			s.paceTTSTextLocked(ts.Text, "untimed_tts_text")
 			return
 		}
 		s.timedSource = timedTextWords
 		s.textBuffer, s.shadow = "", ""
-		s.lastStart = ts.StartTime
+		s.lastStart, s.maxEnd = ts.StartTime, ts.EndTime
 		s.timedWords = append(s.timedWords, ts)
 	case timedTextWords:
-		if timed && ts.StartTime < s.lastStart {
-			rest := ts.Text
-			if len(s.timedWords) > 0 {
-				rest = joinTimedText(s.timedWords) + ts.Text
-			}
-			s.timedWords = nil
-			s.paceTTSTextLocked(rest, "timing_backwards", s.heardLocked())
+		if !timed {
+			ts.StartTime = max(ts.StartTime+s.timeOffset, s.lastStart)
+			s.timedWords = append(s.timedWords, ts)
 			return
 		}
-		if timed {
-			s.lastStart = ts.StartTime
-		} else {
-			ts.StartTime = max(ts.StartTime, s.lastStart)
+		if ts.StartTime+s.timeOffset < s.lastStart {
+			s.timeOffset = s.maxEnd
+			s.fallback = "timing_backwards"
 		}
+		ts.StartTime += s.timeOffset
+		ts.EndTime += s.timeOffset
+		s.lastStart, s.maxEnd = ts.StartTime, max(s.maxEnd, ts.EndTime)
 		s.timedWords = append(s.timedWords, ts)
 	case timedTextPaced:
 		s.textBuffer += ts.Text
 	}
 }
 
-func (s *TranscriptSynchronizer) paceTTSTextLocked(text, reason string, yielded time.Duration) {
+func (s *TranscriptSynchronizer) paceTTSTextLocked(text, reason string) {
 	s.timedSource = timedTextPaced
 	s.fallback = reason
 	s.textBuffer, s.shadow = text, ""
-	s.yieldedTextDur = yielded
+	s.yieldedTextDur = 0
 }
 
 func (s *TranscriptSynchronizer) TimedTextFallback() string {
