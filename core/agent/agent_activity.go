@@ -3472,6 +3472,12 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	a.userTurnMu.Unlock()
 	turnMetrics := func(hookDelay float64) map[string]any {
 		metrics := metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+		if mode := a.turnDetectionMode(); mode != "" {
+			metrics["eou_metadata"] = map[string]any{
+				modelNameMetricKey:     "unknown",
+				modelProviderMetricKey: string(mode),
+			}
+		}
 		if staleSpeechAnchor {
 			metrics["stale_speech_anchor"] = true
 		}
