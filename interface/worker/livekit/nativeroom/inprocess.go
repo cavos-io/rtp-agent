@@ -200,16 +200,18 @@ func launchWithRuntime(ctx context.Context, cfg Config, consume func(context.Con
 					record(aux)
 				}
 			}
-			replayErr := replayPreConnect(run, s.Frames(), s.PreConnectAudio(), timeout, s.RecordingFrames(), record, func(ctx context.Context, f *model.AudioFrame) {
-				watchdog := time.AfterFunc(2*time.Second, func() { cancel(errors.New("in-process pre-connect consumer stalled")) })
-				defer watchdog.Stop()
-				consume(ctx, f)
-			})
-			s.StopPreConnectAudio()
-			if replayErr != nil {
-				cancel(replayErr)
-				return
+			if s.HasPreConnectBuffer() {
+				replayErr := replayPreConnect(run, s.Frames(), s.PreConnectAudio(), timeout, s.RecordingFrames(), record, func(ctx context.Context, f *model.AudioFrame) {
+					watchdog := time.AfterFunc(2*time.Second, func() { cancel(errors.New("in-process pre-connect consumer stalled")) })
+					defer watchdog.Stop()
+					consume(ctx, f)
+				})
+				if replayErr != nil {
+					cancel(replayErr)
+					return
+				}
 			}
+			s.StopPreConnectAudio()
 		}
 		for {
 			select {

@@ -92,3 +92,59 @@ func TestOggRecordingPreservesStartup(t *testing.T) {
 		})
 	}
 }
+
+func TestOggRecordingPreservesPartialPacketsAcrossWritesAndClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.ogg")
+	w, err := newRecordingWriter(path, 48000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One full packet spans two writes. The last half packet is finalized on close.
+	for i := 0; i < 3; i++ {
+		samples := make([]int16, 480*2)
+		for j := 0; j < 480; j++ {
+			v := int16(10000 * math.Sin(2*math.Pi*500*float64(j)/48000))
+			samples[2*j], samples[2*j+1] = v, v
+		}
+		if n, err := w.WritePCM(samples); err != nil || n != 480 {
+			t.Fatalf("write %d: (%d, %v)", i, n, err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	stream, err := opus.NewStream(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var samples []int16
+	buf := make([]int16, 5760*2)
+	for {
+		n, err := stream.Read(buf)
+		samples = append(samples, buf[:2*n]...)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(samples) != 1920*2 {
+		t.Fatalf("decoded %d stereo samples, want two packets", len(samples)/2)
+	}
+	// Allow for Opus lookahead; the end of the third write must be audible.
+	var energy float64
+	for i := 1400; i < 1560; i++ {
+		v := float64(samples[2*i])
+		energy += v * v
+	}
+	if math.Sqrt(energy/160) < 1000 {
+		t.Fatal("audio from final partial packet was lost")
+	}
+}

@@ -20,7 +20,7 @@ const char* nip_load(const char* path) {
  if(!initialize||!request||!drop||!dispose) return "missing required FFI symbols";
  return NULL;
 }
-void nip_init(void) { initialize(callback,false,"go-inprocess-prototype","0.1.0"); }
+void nip_init(void) { initialize(callback,true,"go","0.1.0"); }
 uint64_t nip_request(const uint8_t* p,size_t n,const uint8_t** r,size_t* rn) {return request(p,n,r,rn);}
 bool nip_drop(uint64_t h){return drop(h);}
 void nip_dispose(void){dispose();} // Keep library loaded until process exit: no callback into unloaded code.
