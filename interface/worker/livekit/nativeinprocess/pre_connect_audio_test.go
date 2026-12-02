@@ -192,3 +192,46 @@ func TestPreConnectWaitUsesSelectedMicrophoneFeature(t *testing.T) {
 		t.Fatal("selected microphone lost its startup buffer")
 	}
 }
+
+func TestFirstSubscriptionUsesReplacementMicrophoneFeature(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		replacementBuffered bool
+	}{
+		{"only replacement buffered", true},
+		{"only original buffered", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSession(context.Background(), 1)
+			defer s.cancel()
+			s.microphone, s.participant, s.trackSID = true, "caller", "old"
+			for _, sid := range []string{"old", "new"} {
+				pub := &pb.TrackPublicationInfo{Sid: proto.String(sid), Kind: pb.TrackKind_KIND_AUDIO.Enum(), Source: pb.TrackSource_SOURCE_MICROPHONE.Enum()}
+				if (sid == "new") == tc.replacementBuffered {
+					pub.AudioFeatures = []pb.AudioTrackFeature{pb.AudioTrackFeature_TF_PRECONNECT_BUFFER}
+				}
+				s.observePublication("caller", pub)
+			}
+			r := &Runtime{rooms: map[uint64]*Session{1: s}, streams: map[uint64]*Session{}, b: nativeBackend{
+				request: func(*pb.FfiRequest) (*pb.FfiResponse, error) {
+					return &pb.FfiResponse{Message: &pb.FfiResponse_NewAudioStream{NewAudioStream: &pb.NewAudioStreamResponse{Stream: &pb.OwnedAudioStream{Handle: &pb.FfiOwnedHandle{Id: proto.Uint64(3)}}}}}, nil
+				},
+				drop: func(uint64) error { return nil },
+			}}
+			sub := &pb.TrackSubscribed{ParticipantIdentity: proto.String("caller"), Track: &pb.OwnedTrack{Info: &pb.TrackInfo{Sid: proto.String("new")}, Handle: &pb.FfiOwnedHandle{Id: proto.Uint64(2)}}}
+			events := make(chan callbackEvent, 1)
+			sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_RoomEvent{RoomEvent: &pb.RoomEvent{RoomHandle: proto.Uint64(1), Message: &pb.RoomEvent_TrackSubscribed{TrackSubscribed: sub}}}})
+			if err := r.dispatch(<-events); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-s.InputSubscribed():
+			default:
+				t.Fatal("replacement microphone never subscribed")
+			}
+			if s.InputTrackSID() != "new" || s.HasPreConnectBuffer() != tc.replacementBuffered {
+				t.Fatalf("subscribed SID %q, buffered %v; want new, buffered %v", s.InputTrackSID(), s.HasPreConnectBuffer(), tc.replacementBuffered)
+			}
+		})
+	}
+}

@@ -3,7 +3,21 @@ package nativeinprocess
 import (
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
 	"github.com/cavos-io/rtp-agent/library/logger"
+	"google.golang.org/protobuf/proto"
 )
+
+var nativeLogsField = (&pb.FfiEvent{}).ProtoReflect().Descriptor().Fields().ByName("logs").Number()
+
+func forwardNativeLogs(batches <-chan []byte) {
+	for raw := range batches {
+		var batch pb.LogBatch
+		if proto.Unmarshal(raw, &batch) == nil {
+			for _, record := range batch.GetRecords() {
+				forwardNativeLog(record)
+			}
+		}
+	}
+}
 
 func forwardNativeLog(record *pb.LogRecord) {
 	level := record.GetLevel()

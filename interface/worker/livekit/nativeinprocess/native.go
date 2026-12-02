@@ -14,6 +14,7 @@ import (
 
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -24,11 +25,26 @@ type callbackEvent struct {
 }
 type eventQueue struct {
 	events   chan callbackEvent
+	logs     chan []byte
 	overflow atomic.Bool
 }
 
-func newEventQueue(n int) *eventQueue { return &eventQueue{events: make(chan callbackEvent, n)} }
+func newEventQueue(n int) *eventQueue {
+	return &eventQueue{events: make(chan callbackEvent, n), logs: make(chan []byte, 64)}
+}
 func (q *eventQueue) push(p []byte, at int64) {
+	// The native encoder emits a single FfiEvent oneof field. Inspect its
+	// envelope without decoding media payloads on the callback thread.
+	field, typ, n := protowire.ConsumeTag(p)
+	if field == nativeLogsField && typ == protowire.BytesType {
+		if batch, size := protowire.ConsumeBytes(p[n:]); size == len(p)-n {
+			select {
+			case q.logs <- append([]byte(nil), batch...):
+			default: // A slow log sink may lose diagnostics.
+			}
+			return
+		}
+	}
 	e := callbackEvent{append([]byte(nil), p...), at}
 	select {
 	case q.events <- e:

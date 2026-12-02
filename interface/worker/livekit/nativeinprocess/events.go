@@ -13,12 +13,6 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 	if err = proto.Unmarshal(raw.data, ev); err != nil {
 		return err
 	}
-	if batch := ev.GetLogs(); batch != nil {
-		for _, record := range batch.GetRecords() {
-			forwardNativeLog(record)
-		}
-		return nil
-	}
 	defer func() { err = errors.Join(err, r.release(ev)) }()
 	if ev.GetByteStreamReaderEvent() != nil {
 		return r.preConnectEvent(ev.GetByteStreamReaderEvent())
@@ -201,7 +195,7 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 				return r.openRecordingTrack(s, tr)
 			}
 			if s.microphone {
-				if identity != s.participant || (!s.microphones[sid] && sid != s.trackSID) {
+				if _, published := s.microphonePreConnect[sid]; identity != s.participant || (!published && sid != s.trackSID) {
 					return nil
 				}
 				if s.stream != 0 {
@@ -211,7 +205,7 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 					if e := r.retireInput(s); e != nil {
 						return e
 					}
-					delete(s.microphones, s.trackSID)
+					delete(s.microphonePreConnect, s.trackSID)
 				}
 			} else if s.explicitSelection && (identity != s.participant || (sid != s.trackSID && !s.awaitingTrack)) {
 				return nil
@@ -236,13 +230,14 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 			}
 			r.streams[s.stream] = s
 			if !s.subscribedOnce {
+				s.preConnectAdvertised.Store(s.microphonePreConnect[sid])
 				s.subscribedOnce = true
 				close(s.subscribed)
 			}
 			s.endRebind()
 		}
 		if failure := event.GetTrackSubscriptionFailed(); failure != nil {
-			if s.microphone && (failure.GetParticipantIdentity() != s.participant || !s.microphones[failure.GetTrackSid()]) {
+			if _, published := s.microphonePreConnect[failure.GetTrackSid()]; s.microphone && (failure.GetParticipantIdentity() != s.participant || !published) {
 				return nil
 			}
 			return r.failSession(s, errors.New(failure.GetError()))

@@ -1,8 +1,10 @@
 package nativeinprocess
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
 	"github.com/cavos-io/rtp-agent/library/logger"
@@ -38,9 +40,10 @@ func TestDispatchNativeLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := new(Runtime).dispatch(callbackEvent{data: data}); err != nil {
-		t.Fatal(err)
-	}
+	q := newEventQueue(1)
+	q.push(data, 1)
+	close(q.logs)
+	forwardNativeLogs(q.logs)
 
 	decoder := json.NewDecoder(&output)
 	for i, level := range []string{"error", "warn", "info", "debug", "debug"} {
@@ -61,5 +64,71 @@ func TestDispatchNativeLogs(t *testing.T) {
 	}
 	if decoder.More() {
 		t.Fatal("unexpected extra log record")
+	}
+}
+
+type blockingNativeLogger struct {
+	protologger.Logger
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (l *blockingNativeLogger) Infow(string, ...any) {
+	select {
+	case l.entered <- struct{}{}:
+	default:
+	}
+	<-l.resume
+}
+
+func TestBlockedNativeLogSinkPreservesTransportCallbacks(t *testing.T) {
+	q := newEventQueue(1)
+	log := &blockingNativeLogger{Logger: logger.Logger, entered: make(chan struct{}, 1), resume: make(chan struct{})}
+	logger.SetLogger(log)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		forwardNativeLogs(q.logs)
+	}()
+	var pushed chan struct{}
+	defer func() {
+		close(log.resume)
+		if pushed != nil {
+			<-pushed
+		}
+		close(q.logs)
+		<-done
+		logger.SetLogger(log.Logger)
+	}()
+
+	events := make(chan callbackEvent, 1)
+	sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_Logs{Logs: &pb.LogBatch{Records: []*pb.LogRecord{{Level: pb.LogLevel_LOG_INFO.Enum(), Target: proto.String("test"), Message: proto.String("blocked")}}}}})
+	batch := (<-events).data
+	q.push(batch, 1)
+	select {
+	case <-log.entered:
+	case <-time.After(time.Second):
+		t.Fatal("log sink never received the first batch")
+	}
+	sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_RoomEvent{RoomEvent: &pb.RoomEvent{}}})
+	control := (<-events).data
+	pushed = make(chan struct{})
+	go func() {
+		defer close(pushed)
+		for range 4097 {
+			q.push(batch, 2)
+		}
+		q.push(control, 123)
+	}()
+	select {
+	case event := <-q.events:
+		if event.at != 123 || !bytes.Equal(event.data, control) {
+			t.Fatal("unexpected transport callback", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("control callback stalled behind the blocked log sink")
+	}
+	if q.overflow.Load() {
+		t.Fatal("log traffic overflowed the transport queue")
 	}
 }

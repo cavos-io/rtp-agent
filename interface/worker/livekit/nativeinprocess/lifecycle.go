@@ -34,9 +34,10 @@ func (s *Session) observePublication(identity string, p *pb.TrackPublicationInfo
 		return
 	}
 	if p.GetKind() == pb.TrackKind_KIND_AUDIO && p.GetSource() == pb.TrackSource_SOURCE_MICROPHONE {
-		s.microphones[p.GetSid()] = true
+		buffered := slices.Contains(p.GetAudioFeatures(), pb.AudioTrackFeature_TF_PRECONNECT_BUFFER)
+		s.microphonePreConnect[p.GetSid()] = buffered
 		if !s.subscribedOnce && p.GetSid() == s.trackSID {
-			s.preConnectAdvertised.Store(slices.Contains(p.GetAudioFeatures(), pb.AudioTrackFeature_TF_PRECONNECT_BUFFER))
+			s.preConnectAdvertised.Store(buffered)
 		}
 	}
 }
