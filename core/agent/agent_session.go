@@ -3631,15 +3631,10 @@ func (s *AgentSession) isTearingDown() bool {
 	}
 }
 
-// commitInFlightSpeechForClose force-interrupts the speeches and waits for the current one, so
-// its interrupted branch stores the played prefix instead of seeing a plain cancel. The wait is
-// bounded by SessionCloseTranscriptTimeout and ctx; a queued speech has no audio and is not waited on.
 func (s *AgentSession) commitInFlightSpeechForClose(ctx context.Context, activity *AgentActivity) {
 	if activity == nil {
 		return
 	}
-	// No new speech starts during the wait. Scheduling is restored afterwards so the pending
-	// user turn still commits as before (OnUserTurnCompleted runs).
 	activity.queueMu.Lock()
 	wasPaused := activity.schedulingPaused
 	activity.queueMu.Unlock()
@@ -3695,13 +3690,9 @@ func (s *AgentSession) stop(ctx context.Context, commitPendingUserTurn bool) err
 	}
 	closingActivity := s.activity
 	if ctx != nil && ctx.Value(sessionCloseTraceKey{}) != nil {
-		// closeSoon's own stop: it has already interrupted and waited. A direct Stop racing a
-		// pending closeSoon (closing set, interrupt not yet sent) must still interrupt.
 		closingActivity = nil
 	}
 	s.mu.Unlock()
-	// Python parity (_aclose_impl): store what the caller heard before teardown cancels it.
-	// Outside s.mu: the commit takes it. The lifecycle lock keeps s.started stable.
 	s.commitInFlightSpeechForClose(ctx, closingActivity)
 
 	s.mu.Lock()

@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// closeSoon marks the session closing before it interrupts the speech. A direct Stop that wins
-// the lifecycle lock in that window must still interrupt, or runCancel kills the speech (B6).
 func TestStopInterruptsSpeechWhileCloseSoonIsPending(t *testing.T) {
 	agent := NewAgent("test")
 	session := NewAgentSession(agent, nil, AgentSessionOptions{SessionCloseTranscriptTimeout: 0.05, SessionCloseTranscriptTimeoutSet: true})

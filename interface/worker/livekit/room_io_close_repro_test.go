@@ -11,9 +11,6 @@ import (
 	"github.com/cavos-io/rtp-agent/core/llm"
 )
 
-// B6: a hang-up stops the session while the agent speaks. The caller heard a prefix, and that
-// prefix must be stored, as in Python's AgentSession.aclose (force interrupt, then commit).
-
 func stopSession(t *testing.T, session *agent.AgentSession) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -34,7 +31,6 @@ func assistantMessages(session *agent.AgentSession) []*llm.ChatMessage {
 }
 
 func TestStopCommitsPlayedPrefixOfSay(t *testing.T) {
-	// The single 4 s chunk is cut inside its first provider chunk: it needs #201's ForwardedAudio.
 	for name, chunk := range map[string]time.Duration{"20ms frames": 20 * time.Millisecond, "1s chunks": time.Second, "single 4s chunk": 4 * time.Second} {
 		t.Run(name, func(t *testing.T) {
 			h := newInterruptHarness(t, chunk, 4*time.Second, agent.AgentSessionOptions{})
@@ -80,12 +76,11 @@ func TestStopCommitsPlayedPrefixOfLLMReply(t *testing.T) {
 	}
 }
 
-// B5 guard: speech the caller never heard is not stored at close.
 func TestStopStoresNothingForUnheardSpeech(t *testing.T) {
 	h := newInterruptHarness(t, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
 	h.rio.PauseAudioOutput()
 	handle := h.say(t, "A "+strings.Repeat("kata ", 40))
-	time.Sleep(300 * time.Millisecond) // parked behind the pause
+	time.Sleep(300 * time.Millisecond)
 
 	stopSession(t, h.session)
 	h.rio.ResumeAudioOutput()
@@ -99,7 +94,6 @@ func TestStopStoresNothingForUnheardSpeech(t *testing.T) {
 	}
 }
 
-// Stop clears On(...) listeners at teardown; the commit must land before that.
 func TestStopCommitsBeforeTeardownListenersAreCleared(t *testing.T) {
 	h := newInterruptHarness(t, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
 	var mu sync.Mutex
@@ -128,7 +122,6 @@ func TestStopCommitsBeforeTeardownListenersAreCleared(t *testing.T) {
 	}
 }
 
-// The worker stops the session before it cancels the session's start context (B6 worker half).
 func TestStopThenStartCtxCancelCommitsPrefix(t *testing.T) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -146,8 +139,6 @@ func TestStopThenStartCtxCancelCommitsPrefix(t *testing.T) {
 	}
 }
 
-// Pins the contract: cancelling the start context first kills the speech without a commit,
-// so the worker must stop before it cancels.
 func TestStartCtxCancelBeforeStopDropsInFlightSpeech(t *testing.T) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	h := newInterruptHarnessOn(t, runCtx, 20*time.Millisecond, 4*time.Second, agent.AgentSessionOptions{})
@@ -163,8 +154,6 @@ func TestStartCtxCancelBeforeStopDropsInFlightSpeech(t *testing.T) {
 	}
 }
 
-// RoomIO's CloseSoon and the worker's Stop fire together on a SIP hang-up. Whichever wins the
-// lifecycle lock, the played prefix must be stored before the start context is cancelled.
 func TestConcurrentCloseSoonAndStopCommitPrefix(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		runCtx, cancel := context.WithCancel(context.Background())
