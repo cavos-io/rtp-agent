@@ -3470,6 +3470,13 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	staleSpeechAnchor := a.staleSpeechAnchor
 	a.staleSpeechAnchor = false
 	a.userTurnMu.Unlock()
+	turnMetrics := func(hookDelay float64) map[string]any {
+		metrics := metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+		if staleSpeechAnchor {
+			metrics["stale_speech_anchor"] = true
+		}
+		return metrics
+	}
 	if info.StoppedSpeakingAt == nil {
 		a.userTurnMu.Lock()
 		if !a.userSpeechStoppedAt.IsZero() {
@@ -3547,7 +3554,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	if info.SkipReply {
 		a.cancelPreemptiveGeneration()
 		a.resetPreemptiveGenerationCount()
-		newMsg.Metrics = metricsReportFromEndOfTurn(info, 0, a.Session.STT)
+		newMsg.Metrics = turnMetrics(0)
 		a.commitUserMessage(newMsg)
 		return nil, nil
 	}
@@ -3572,7 +3579,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.cancelPreemptiveGeneration()
 		a.Session.Logger().Warnw("skipping on_user_turn_completed, speech scheduling is paused", nil, "userInput", info.NewTranscript)
 		if a.Session != nil && a.Session.isClosing() {
-			newMsg.Metrics = metricsReportFromEndOfTurn(info, 0, a.Session.STT)
+			newMsg.Metrics = turnMetrics(0)
 			a.commitUserMessage(newMsg)
 		} else if a.Session != nil && a.Session.Options.RecordUncommittedTranscript {
 			a.recordTranscriptOnlyUserMessage(info.NewTranscript, info.TranscriptConfidence)
@@ -3634,11 +3641,8 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	}
 	hookDone := time.Now()
 	hookDelay := hookDone.Sub(hookStart).Seconds()
-	newMsg.Metrics = metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+	newMsg.Metrics = turnMetrics(hookDelay)
 	newMsg.Metrics["hook_done_at"] = timeToUnixSeconds(hookDone)
-	if staleSpeechAnchor {
-		newMsg.Metrics["stale_speech_anchor"] = true
-	}
 	a.commitUserMessage(newMsg)
 	if info.ReplyAlreadyGenerated {
 		a.cancelPreemptiveGeneration()
