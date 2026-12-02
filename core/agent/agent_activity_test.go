@@ -5748,6 +5748,64 @@ func TestAgentActivityFinalWithoutVADEpochFlagsStaleSpeechAnchor(t *testing.T) {
 	}
 }
 
+func lastUserMessageMetrics(t *testing.T, agent *Agent) map[string]any {
+	t.Helper()
+	for i := len(agent.ChatCtx.Items) - 1; i >= 0; i-- {
+		if msg, ok := agent.ChatCtx.Items[i].(*llm.ChatMessage); ok && msg.Role == llm.ChatRoleUser {
+			return msg.Metrics
+		}
+	}
+	t.Fatal("no committed user message")
+	return nil
+}
+
+func TestAgentActivitySkipReplyCommitKeepsStaleSpeechAnchor(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.userTurnMu.Lock()
+	activity.staleSpeechAnchor = true
+	activity.userTurnMu.Unlock()
+	if _, err := activity.completeUserTurn(context.Background(), EndOfTurnInfo{NewTranscript: "halo", TranscriptConfidence: 1, SkipReply: true}); err != nil {
+		t.Fatalf("completeUserTurn error = %v", err)
+	}
+	if got := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; got != true {
+		t.Fatalf("stale_speech_anchor = %#v, want true", got)
+	}
+}
+
+func TestAgentActivityDiscardedStaleFinalDoesNotFlagNextInterimTurn(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "lama", Confidence: 0.9}}})
+	activity.userTurnMu.Lock()
+	stale := activity.staleSpeechAnchor
+	activity.userTurnMu.Unlock()
+	if !stale {
+		t.Fatal("staleSpeechAnchor = false after final without VAD epoch, want true")
+	}
+	activity.clearPendingUserTurn()
+
+	activity.OnInterimTranscript(&stt.SpeechEvent{Type: stt.SpeechEventInterimTranscript, Alternatives: []stt.SpeechData{{Text: "baru", Confidence: 0.9}}})
+	if _, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{SkipReply: true}); err != nil {
+		t.Fatalf("CommitUserTurn error = %v", err)
+	}
+	if got, present := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; present {
+		t.Fatalf("stale_speech_anchor = %#v, want absent", got)
+	}
+}
+
 func TestAgentActivityCompleteUserTurnAddsMetricsToGeneratedUserMessage(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual
