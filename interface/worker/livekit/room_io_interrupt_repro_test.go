@@ -131,7 +131,6 @@ func newInterruptHarness(t *testing.T, frameDur, total time.Duration, opts agent
 	return newInterruptHarnessOn(t, context.Background(), frameDur, total, opts)
 }
 
-// newInterruptHarnessOn starts the session on startCtx, like the worker's job runtime context.
 func newInterruptHarnessOn(t *testing.T, startCtx context.Context, frameDur, total time.Duration, opts agent.AgentSessionOptions) *interruptHarness {
 	t.Helper()
 	session := agent.NewAgentSession(agent.NewAgent("test"), nil, opts)
