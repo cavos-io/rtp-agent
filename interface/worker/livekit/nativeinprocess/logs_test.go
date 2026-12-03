@@ -51,7 +51,7 @@ func TestDispatchNativeLogs(t *testing.T) {
 		if err := decoder.Decode(&entry); err != nil {
 			t.Fatal(err)
 		}
-		if entry["level"] != level || entry["native_level"] != batch.Records[i].GetLevel().String() || entry["msg"] != message || entry["target"] != target {
+		if entry["level"] != level || entry["logger"] != "livekit_ffi."+target || entry["msg"] != message {
 			t.Fatalf("record %d: %+v", i, entry)
 		}
 		if i == 0 {
@@ -72,6 +72,10 @@ type blockingNativeLogger struct {
 	entered chan struct{}
 	resume  chan struct{}
 }
+
+func (l *blockingNativeLogger) WithName(string) protologger.Logger { return l }
+
+func (l *blockingNativeLogger) WithComponent(string) protologger.Logger { return l }
 
 func (l *blockingNativeLogger) Infow(string, ...any) {
 	select {

@@ -397,7 +397,7 @@ func TestElevenLabsSTTStreamUsesConfiguredModelWithoutLocalRealtimeGuard(t *test
 
 func TestElevenLabsSTTStreamChunksAndFlushesReferenceAudio(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
-	messages := make(chan map[string]any, 2)
+	messages := make(chan map[string]any, 4)
 	serverErr := make(chan error, 1)
 	releaseServer := make(chan struct{})
 	upgrader := websocket.Upgrader{}
@@ -408,7 +408,7 @@ func TestElevenLabsSTTStreamChunksAndFlushesReferenceAudio(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		for range 2 {
+		for range 4 {
 			var msg map[string]any
 			if err := conn.ReadJSON(&msg); err != nil {
 				serverErr <- err
@@ -465,6 +465,8 @@ func TestElevenLabsSTTStreamChunksAndFlushesReferenceAudio(t *testing.T) {
 	}
 	second := readElevenLabsSTTStreamMessage(t, messages)
 	assertElevenLabsSTTAudioMessage(t, second, 400, false)
+	assertElevenLabsSTTAudioMessage(t, readElevenLabsSTTStreamMessage(t, messages), 7600, false)
+	assertElevenLabsSTTAudioMessage(t, readElevenLabsSTTStreamMessage(t, messages), 0, true)
 
 	select {
 	case err := <-serverErr:
@@ -560,7 +562,7 @@ func TestElevenLabsSTTStreamFlushReportsReferenceUsage(t *testing.T) {
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush() error = %v", err)
 	}
-	if len(messages) != 2 {
+	if len(messages) != 4 {
 		t.Fatalf("messages after Flush = %d, want full chunk and remainder", len(messages))
 	}
 	assertElevenLabsSTTAudioMessage(t, messages[1], 400, false)
@@ -608,7 +610,7 @@ func TestElevenLabsSTTStreamFlushWithoutBufferedFrameDoesNotReportUsage(t *testi
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush() error = %v", err)
 	}
-	if len(messages) != 1 {
+	if len(messages) != 3 {
 		t.Fatalf("messages after empty Flush = %d, want no extra message", len(messages))
 	}
 	select {

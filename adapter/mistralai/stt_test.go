@@ -512,7 +512,7 @@ func TestMistralAISTTRealtimeStreamUsesVADForEndpointing(t *testing.T) {
 	assertMistralRealtimeMessage(t, messages[1], "input_audio.flush", nil)
 }
 
-func TestMistralAISTTRealtimeStreamUsesDefaultVADForEndpointing(t *testing.T) {
+func TestMistralAISTTRealtimeStreamManualFlushWithoutVAD(t *testing.T) {
 	readGate := make(chan struct{})
 	t.Cleanup(func() { close(readGate) })
 	conn := &mistralAISTTFakeRealtimeConn{readGate: readGate}
@@ -534,13 +534,14 @@ func TestMistralAISTTRealtimeStreamUsesDefaultVADForEndpointing(t *testing.T) {
 		t.Fatalf("PushFrame silence error = %v", err)
 	}
 
-	start := nextMistralSTTEventWithin(t, stream, time.Second)
-	if start.Type != stt.SpeechEventStartOfSpeech {
-		t.Fatalf("first event = %s, want start_of_speech", start.Type)
+	if !stt.SupportsManualFlush(provider, stream) {
+		t.Fatal("manual flush unavailable")
 	}
-	end := nextMistralSTTEventWithin(t, stream, time.Second)
-	if end.Type != stt.SpeechEventEndOfSpeech {
-		t.Fatalf("second event = %s, want end_of_speech", end.Type)
+	if len(conn.messages()) != 0 {
+		t.Fatal("unexpected automatic flush")
+	}
+	if err := stt.FlushTurnBoundary(provider, stream); err != nil {
+		t.Fatal(err)
 	}
 	messages := conn.messages()
 	if len(messages) != 2 {

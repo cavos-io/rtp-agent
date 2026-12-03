@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
@@ -54,7 +55,7 @@ func TestFallbackAdapterProviderEndpointingRequiresEveryProvider(t *testing.T) {
 	}
 	mixed := NewFallbackAdapter([]STT{endpointing("gemini"), &metadataSTT{label: "chirp", capabilities: STTCapabilities{Streaming: true}}})
 	if mixed.Capabilities().ProviderEndpointing {
-		t.Fatal("ProviderEndpointing = true, want false when a fallback provider needs forced turn splits")
+		t.Fatal("ProviderEndpointing = true, want false when a fallback provider does not provide endpointing")
 	}
 }
 
@@ -3061,5 +3062,97 @@ func waitForBlockingStreamClosed(t *testing.T, stream *blockingRecognizeStream) 
 	case <-stream.closeCh:
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("blocking stream was not closed")
+	}
+}
+
+type fixedManualFlushStream struct {
+	RecognizeStream
+	enabled bool
+}
+
+func (s fixedManualFlushStream) ManualFlush() bool { return s.enabled }
+
+func TestFallbackManualFlushTracksLiveChild(t *testing.T) {
+	primary := &metadataSTT{capabilities: STTCapabilities{Streaming: true, ManualFlush: true}}
+	secondary := &metadataSTT{capabilities: STTCapabilities{Streaming: true}}
+	adapter := NewFallbackAdapter([]STT{primary, secondary})
+	defer adapter.Close()
+	stream := &fallbackRecognizeStream{adapter: adapter}
+	if adapter.Capabilities().ManualFlush || stream.ManualFlush() {
+		t.Fatal("mixed providers advertised aggregate support")
+	}
+	stream.activeStream = fixedManualFlushStream{enabled: true}
+	primary.capabilities.ManualFlush = false
+	if !stream.ManualFlush() {
+		t.Fatal("live stream lost its creation-time mode")
+	}
+	primary.capabilities.ManualFlush = true
+	secondary.capabilities.ManualFlush = true
+	stream.activeIndex = 1
+	stream.activeStream = fixedManualFlushStream{enabled: false}
+	if !adapter.Capabilities().ManualFlush || stream.ManualFlush() {
+		t.Fatal("fallback ignored switched child's override")
+	}
+}
+
+func TestFallbackTurnBoundaryFlushOnFailover(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		name := "unsupported"
+		if supported {
+			name = "supported"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				primaryStream := &blockingFailRecognizeStream{err: errors.New("primary failed"), release: make(chan struct{})}
+				recovery := &liveRecoveryStream{release: make(chan struct{})}
+				defer close(recovery.release)
+				secondary := &liveRecoveryStream{release: make(chan struct{})}
+				defer close(secondary.release)
+				primary := &metadataSTT{capabilities: STTCapabilities{Streaming: true, ManualFlush: true}, streams: []RecognizeStream{primaryStream, fixedManualFlushStream{RecognizeStream: recovery, enabled: false}}}
+				backup := &metadataSTT{capabilities: STTCapabilities{Streaming: true, ManualFlush: supported}, stream: secondary}
+				adapter := NewFallbackAdapterWithOptions([]STT{primary, backup}, FallbackAdapterOptions{DisableRetries: true})
+				defer adapter.Close()
+				stream, err := adapter.Stream(t.Context(), "en")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Close()
+				synctest.Wait()
+				push := func(data string) {
+					t.Helper()
+					if err := stream.PushFrame(&model.AudioFrame{SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1, Data: []byte(data)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				push("one")
+				if err := FlushTurnBoundary(adapter, stream); err != nil {
+					t.Fatal(err)
+				}
+				push("two")
+				close(primaryStream.release)
+				synctest.Wait()
+				if got := SupportsManualFlush(adapter, stream); got != supported {
+					t.Fatalf("replacement manual flush = %v", got)
+				}
+				if err := FlushTurnBoundary(adapter, stream); err != nil {
+					t.Fatal(err)
+				}
+				push("three")
+				if err := stream.(InputEnding).EndInput(); err != nil {
+					t.Fatal(err)
+				}
+				want := "push:one,push:two,push:three,flush,end_input"
+				if supported {
+					want = "push:one,flush,push:two,flush,push:three,flush,end_input"
+				}
+				if got := strings.Join(secondary.calls, ","); got != want {
+					t.Errorf("replacement calls = %s; want %s", got, want)
+				}
+				// The recovery stream disabled manual flush at creation despite the primary provider's capability.
+				if got := strings.Join(recovery.calls, ","); got != "push:three,flush" {
+					t.Errorf("recovery calls = %s", got)
+				}
+			})
+		})
 	}
 }

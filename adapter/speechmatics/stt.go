@@ -421,7 +421,8 @@ func (s *STT) Capabilities() stt.STTCapabilities {
 	if s != nil && s.enableDiarization != nil {
 		diarization = *s.enableDiarization
 	}
-	return stt.STTCapabilities{Streaming: true, InterimResults: true, Diarization: diarization, AlignedTranscript: "chunk", OfflineRecognize: false}
+	return stt.STTCapabilities{Streaming: true,
+		ManualFlush: s != nil && s.turnDetectionMode == "external" && s.vad == nil, InterimResults: true, Diarization: diarization, AlignedTranscript: "chunk", OfflineRecognize: false}
 }
 
 func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream, error) {
@@ -989,6 +990,7 @@ func cloneSpeechmaticsSpeakerIDs(values []SpeechmaticsSpeakerIdentifier) []Speec
 }
 
 type speechmaticsSTTStream struct {
+	audioSinceFlush bool
 	conn            *websocket.Conn
 	events          chan *stt.SpeechEvent
 	errCh           chan error
@@ -4007,6 +4009,19 @@ func (s *speechmaticsSTTStream) recordSpeakerResult(speakers []SpeechmaticsSpeak
 }
 
 func (s *speechmaticsSTTStream) Flush() error {
+	if err := s.flushAudio(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	finalize := s.audioSinceFlush && s.owner != nil && s.owner.Capabilities().ManualFlush
+	s.audioSinceFlush = false
+	s.mu.Unlock()
+	if finalize {
+		return s.Finalize()
+	}
+	return nil
+}
+func (s *speechmaticsSTTStream) flushAudio() error {
 	s.mu.Lock()
 	if s.inputEnded {
 		s.mu.Unlock()
@@ -4068,6 +4083,7 @@ func (s *speechmaticsSTTStream) recordSentAudioDurationLocked(duration float64) 
 		s.state = &speechmaticsStreamState{}
 	}
 	s.state.speechDuration += duration
+	s.audioSinceFlush = true
 	s.state.audioSecondsSent += duration
 }
 

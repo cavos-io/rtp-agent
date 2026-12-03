@@ -1050,3 +1050,18 @@ func (f *closableMetadataSTT) Close() error {
 	f.closed = true
 	return nil
 }
+
+func TestManualFlushCapabilityJSON(t *testing.T) {
+	caps := STTCapabilities{Streaming: true, ManualFlush: true}
+	data, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded STTCapabilities
+	if err = json.Unmarshal(data, &decoded); err != nil || !decoded.ManualFlush {
+		t.Fatalf("round trip %s: %+v %v", data, decoded, err)
+	}
+	if err = json.Unmarshal([]byte(`{"streaming":true,"interim_results":false}`), &decoded); err != nil || decoded.ManualFlush {
+		t.Fatalf("legacy capability: %+v %v", decoded, err)
+	}
+}

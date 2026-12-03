@@ -202,7 +202,15 @@ func (f *FallbackAdapter) Prewarm() {
 }
 
 func (f *FallbackAdapter) Capabilities() STTCapabilities {
-	return f.capabilities
+	caps := f.capabilities
+	caps.ManualFlush = len(f.stts) > 0
+	for _, provider := range f.stts {
+		if !provider.Capabilities().ManualFlush {
+			caps.ManualFlush = false
+			break
+		}
+	}
+	return caps
 }
 
 func (f *FallbackAdapter) Close() error {
@@ -495,7 +503,7 @@ type fallbackRecognizeStream struct {
 	inputEnded   bool
 	startOffset  float64
 	startTime    float64
-	recoveries   []RecognizeStream
+	recoveries   []fallbackRecoveryStream
 	startedAt    time.Time
 	lastErr      error
 
@@ -506,9 +514,14 @@ type fallbackRecognizeStream struct {
 	terminalErr error
 }
 
+type fallbackRecoveryStream struct {
+	provider STT
+	stream   RecognizeStream
+}
+
 type fallbackRecognizeInput struct {
 	frame *model.AudioFrame
-	flush bool
+	flush flushKind
 	end   bool
 }
 
@@ -564,10 +577,13 @@ func (s *fallbackRecognizeStream) tryStartStream(index int) error {
 				break
 			}
 
-			if err := s.replayBufferedFrames(stream); err != nil {
+			if err := s.installActiveStream(stream, streamCancel, i); err != nil {
 				stream.Close()
 				if streamCancel != nil {
 					streamCancel()
+				}
+				if errors.Is(err, context.Canceled) {
+					return err
 				}
 				lastErr = err
 				if s.canRetrySTT(i) {
@@ -583,15 +599,7 @@ func (s *fallbackRecognizeStream) tryStartStream(index int) error {
 				break
 			}
 
-			s.applyTiming(stream)
 			s.adapter.setAvailable(i, true)
-			if err := s.installActiveStream(stream, streamCancel, i); err != nil {
-				_ = stream.Close()
-				if streamCancel != nil {
-					streamCancel()
-				}
-				return err
-			}
 			return nil
 		}
 	}
@@ -608,6 +616,11 @@ func (s *fallbackRecognizeStream) installActiveStream(stream RecognizeStream, ca
 	if s.closed {
 		return context.Canceled
 	}
+	// Keep replay and activation atomic with input accepted during failover.
+	if err := replayFallbackInputs(s.adapter.stts[index], stream, s.inputBuffer); err != nil {
+		return err
+	}
+	s.applyTiming(stream)
 	s.activeStream = stream
 	s.activeCancel = cancel
 	s.activeIndex = index
@@ -662,10 +675,6 @@ func (s *fallbackRecognizeStream) allFailedError(err error) error {
 	}
 }
 
-func (s *fallbackRecognizeStream) replayBufferedFrames(stream RecognizeStream) error {
-	return replayFallbackInputs(stream, s.inputBuffer)
-}
-
 func (s *fallbackRecognizeStream) StartTimeOffset() float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -707,7 +716,7 @@ func (s *fallbackRecognizeStream) applyTiming(stream RecognizeStream) {
 	SetStreamStartTime(timing, s.startTime)
 }
 
-func replayFallbackInputs(stream RecognizeStream, inputs []fallbackRecognizeInput) error {
+func replayFallbackInputs(provider STT, stream RecognizeStream, inputs []fallbackRecognizeInput) error {
 	for _, input := range inputs {
 		if input.end {
 			if ending, ok := stream.(InputEnding); ok {
@@ -719,8 +728,8 @@ func replayFallbackInputs(stream RecognizeStream, inputs []fallbackRecognizeInpu
 			}
 			continue
 		}
-		if input.flush {
-			if err := stream.Flush(); err != nil {
+		if input.flush != noFlush {
+			if err := input.flush.forward(provider, stream); err != nil {
 				return err
 			}
 			continue
@@ -771,6 +780,7 @@ func (s *fallbackRecognizeStream) monitorStream() {
 			// Try fallback
 			logger.Logger.Warnw("STT stream failed, attempting fallback", err, "failed_stt", s.adapter.stts[s.activeIndex].Label())
 			stream.Close()
+			s.activeStream = nil
 			if s.activeCancel != nil {
 				s.activeCancel()
 				s.activeCancel = nil
@@ -792,9 +802,12 @@ func (s *fallbackRecognizeStream) monitorStream() {
 				}
 			} else {
 				s.adapter.setAvailable(s.activeIndex, false)
-				s.tryRecoverStream(s.activeIndex)
 			}
+			failedIndex := s.activeIndex
 			s.mu.Unlock()
+			if nextIndex != failedIndex {
+				s.tryRecoverStream(failedIndex)
+			}
 
 			if fbErr := s.tryStartStream(nextIndex); fbErr != nil {
 				s.mu.Lock()
@@ -893,9 +906,18 @@ func (s *fallbackRecognizeStream) tryRecoverStream(index int) {
 		return
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		streamCancel()
+		_ = stream.Close()
+		s.adapter.clearRecoveringStream(index)
+		return
+	}
 	s.applyTiming(stream)
 	s.adapter.setRecoveryStream(index, stream)
-	s.recoveries = append(s.recoveries, stream)
+	s.recoveries = append(s.recoveries, fallbackRecoveryStream{provider: stt, stream: stream})
+	s.mu.Unlock()
 
 	go func() {
 		defer stream.Close()
@@ -959,7 +981,7 @@ func (s *fallbackRecognizeStream) removeRecovery(stream RecognizeStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, recovery := range s.recoveries {
-		if recovery == stream {
+		if recovery.stream == stream {
 			s.recoveries = append(s.recoveries[:i], s.recoveries[i+1:]...)
 			return
 		}
@@ -988,7 +1010,7 @@ func (s *fallbackRecognizeStream) PushFrame(frame *model.AudioFrame) error {
 	}
 
 	for _, recovery := range s.recoveries {
-		_ = recovery.PushFrame(frame)
+		_ = recovery.stream.PushFrame(frame)
 	}
 	if isNilRecognizeStream(s.activeStream) {
 		return nil
@@ -996,7 +1018,20 @@ func (s *fallbackRecognizeStream) PushFrame(frame *model.AudioFrame) error {
 	return s.activeStream.PushFrame(frame)
 }
 
-func (s *fallbackRecognizeStream) Flush() error {
+func (s *fallbackRecognizeStream) ManualFlush() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if isNilRecognizeStream(s.activeStream) {
+		return s.adapter.Capabilities().ManualFlush
+	}
+	return SupportsManualFlush(s.adapter.stts[s.activeIndex], s.activeStream)
+}
+
+func (s *fallbackRecognizeStream) Flush() error { return s.flush(ordinaryFlush) }
+
+func (s *fallbackRecognizeStream) flushTurnBoundary() error { return s.flush(turnBoundaryFlush) }
+
+func (s *fallbackRecognizeStream) flush(kind flushKind) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inputEnded {
@@ -1005,14 +1040,14 @@ func (s *fallbackRecognizeStream) Flush() error {
 	if s.closed {
 		return fmt.Errorf("stream closed")
 	}
-	s.inputBuffer = append(s.inputBuffer, fallbackRecognizeInput{flush: true})
+	s.inputBuffer = append(s.inputBuffer, fallbackRecognizeInput{flush: kind})
 	for _, recovery := range s.recoveries {
-		_ = recovery.Flush()
+		_ = kind.forward(recovery.provider, recovery.stream)
 	}
 	if isNilRecognizeStream(s.activeStream) {
 		return nil
 	}
-	return s.activeStream.Flush()
+	return kind.forward(s.adapter.stts[s.activeIndex], s.activeStream)
 }
 
 func (s *fallbackRecognizeStream) EndInput() error {
@@ -1025,10 +1060,10 @@ func (s *fallbackRecognizeStream) EndInput() error {
 		return fmt.Errorf("stream closed")
 	}
 	s.inputEnded = true
-	s.inputBuffer = append(s.inputBuffer, fallbackRecognizeInput{flush: true}, fallbackRecognizeInput{end: true})
+	s.inputBuffer = append(s.inputBuffer, fallbackRecognizeInput{flush: ordinaryFlush}, fallbackRecognizeInput{end: true})
 	for _, recovery := range s.recoveries {
-		_ = recovery.Flush()
-		if ending, ok := recovery.(InputEnding); ok {
+		_ = recovery.stream.Flush()
+		if ending, ok := recovery.stream.(InputEnding); ok {
 			_ = ending.EndInput()
 		} else {
 			continue
@@ -1081,7 +1116,10 @@ func (s *fallbackRecognizeStream) closeRecoveries() {
 }
 
 func (s *fallbackRecognizeStream) detachRecoveriesLocked() []RecognizeStream {
-	recoveries := append([]RecognizeStream(nil), s.recoveries...)
+	recoveries := make([]RecognizeStream, 0, len(s.recoveries))
+	for _, recovery := range s.recoveries {
+		recoveries = append(recoveries, recovery.stream)
+	}
 	s.recoveries = nil
 	return recoveries
 }

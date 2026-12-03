@@ -152,7 +152,8 @@ func (s *STT) InputSampleRate() uint32 {
 	return defaultSTTSampleRate
 }
 func (s *STT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, InterimResults: true, Diarization: false, OfflineRecognize: false}
+	return stt.STTCapabilities{Streaming: true,
+		ManualFlush: true, InterimResults: true, Diarization: false, OfflineRecognize: false}
 }
 
 func (s *STT) UpdateOptions(opts ...GradiumSTTUpdateOption) {
@@ -346,12 +347,20 @@ func (s *gradiumSTTStream) readLoop(conn *websocket.Conn) {
 		if msgType != websocket.TextMessage {
 			continue
 		}
-		events, err := processGradiumSTTMessage(s.state, message, s.currentStartTimeOffset())
+		s.mu.Lock()
+		if conn != nil && s.conn != conn {
+			s.mu.Unlock()
+			closeEvents = false
+			return
+		}
+		events, err := processGradiumSTTMessage(s.state, message, s.startTimeOffset)
+		flushSilence := s.state.takeFlushSilenceRequest()
+		s.mu.Unlock()
 		if err != nil {
 			s.errCh <- err
 			return
 		}
-		if s.state.takeFlushSilenceRequest() {
+		if flushSilence {
 			if err := s.writeVADFlushSilence(); err != nil {
 				s.errCh <- err
 				return
@@ -402,7 +411,18 @@ func (s *gradiumSTTStream) Flush() error {
 	if err := s.reconnectIfNeededLocked(); err != nil {
 		return err
 	}
-	return s.writeAudioFramesLocked(s.audioBStream.Flush())
+	if err := s.writeAudioFramesLocked(s.audioBStream.Flush()); err != nil {
+		return err
+	}
+	s.state.flushID++
+	if err := writeGradiumSTTMessage(s.conn, map[string]any{"type": "flush", "flush_id": s.state.flushID}); err != nil {
+		return err
+	}
+	if s.state.pendingFlushes == nil {
+		s.state.pendingFlushes = make(map[int]bool)
+	}
+	s.state.pendingFlushes[s.state.flushID] = true
+	return nil
 }
 
 func (s *gradiumSTTStream) updateOptions(update gradiumSTTUpdateOptions) {
@@ -436,6 +456,7 @@ func (s *gradiumSTTStream) reconnectIfNeededLocked() error {
 		conn.Close()
 		return err
 	}
+	s.state.pendingFlushes = nil
 	oldConn := s.conn
 	s.conn = conn
 	s.audioBStream = gradiumSTTAudioByteStream(s.provider.sampleRate)
@@ -542,12 +563,6 @@ func (s *gradiumSTTStream) SetStartTime(startTime float64) {
 	s.startTime = startTime
 }
 
-func (s *gradiumSTTStream) currentStartTimeOffset() float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.startTimeOffset
-}
-
 func gradiumSTTAudioByteStream(sampleRate int) *audio.AudioByteStream {
 	if sampleRate <= 0 {
 		sampleRate = defaultSTTSampleRate
@@ -589,6 +604,8 @@ func (s *gradiumSTTStream) Next() (*stt.SpeechEvent, error) {
 }
 
 type gradiumSTTMessageState struct {
+	flushID        int
+	pendingFlushes map[int]bool
 	language       string
 	speaking       bool
 	bufferedText   []string
@@ -632,6 +649,13 @@ func processGradiumSTTMessage(state *gradiumSTTMessageState, payload []byte, sta
 			},
 		})
 		return events, nil
+	case "flushed":
+		id, ok := intValue(raw["flush_id"])
+		if !ok || !state.pendingFlushes[id] {
+			return nil, nil
+		}
+		delete(state.pendingFlushes, id)
+		return finalizeGradiumTranscript(state), nil
 	case "step":
 		return processGradiumSTTStep(state, raw), nil
 	case "ready":
@@ -680,19 +704,26 @@ func processGradiumSTTStep(state *gradiumSTTMessageState, raw map[string]any) []
 	if *state.remainingSteps > 0 {
 		return nil
 	}
+	return finalizeGradiumTranscript(state)
+}
+func finalizeGradiumTranscript(state *gradiumSTTMessageState) []*stt.SpeechEvent {
+	speaking := state.speaking
 	state.speaking = false
 	state.remainingSteps = nil
 	text := strings.Join(state.bufferedText, " ")
 	state.bufferedText = nil
-	return []*stt.SpeechEvent{
+	events := []*stt.SpeechEvent{
 		{
 			Type: stt.SpeechEventFinalTranscript,
 			Alternatives: []stt.SpeechData{
 				{Text: text, Language: state.language, Confidence: stt.DefaultTranscriptConfidence(text)},
 			},
 		},
-		{Type: stt.SpeechEventEndOfSpeech},
 	}
+	if speaking {
+		events = append(events, &stt.SpeechEvent{Type: stt.SpeechEventEndOfSpeech})
+	}
+	return events
 }
 
 func (state *gradiumSTTMessageState) takeFlushSilenceRequest() bool {

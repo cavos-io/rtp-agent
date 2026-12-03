@@ -10579,3 +10579,22 @@ func (s *fakeSpeechmaticsVADStream) Next() (*vad.VADEvent, error) {
 	}
 	return event, nil
 }
+
+func TestManualFlushForcesSpeechmaticsEOUAfterAudio(t *testing.T) {
+	p := NewSTT("key", WithSpeechmaticsSTTVAD(nil))
+	var writes []string
+	stream := &speechmaticsSTTStream{owner: p, writeBinary: func([]byte) error { writes = append(writes, "audio"); return nil }, writeJSON: func(v any) error { writes = append(writes, v.(map[string]any)["message"].(string)); return nil }}
+	defer stream.Close()
+	if err := stt.FlushTurnBoundary(p, stream); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.PushFrame(&model.AudioFrame{Data: make([]byte, 320), SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 160}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stt.FlushTurnBoundary(p, stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 2 || writes[0] != "audio" || writes[1] != "ForceEndOfUtterance" {
+		t.Fatalf("writes = %v", writes)
+	}
+}

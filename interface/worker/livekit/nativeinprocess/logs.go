@@ -21,7 +21,7 @@ func forwardNativeLogs(batches <-chan []byte) {
 
 func forwardNativeLog(record *pb.LogRecord) {
 	level := record.GetLevel()
-	fields := []any{"native_level", level.String(), "target", record.GetTarget()}
+	fields := make([]any, 0, 3)
 	if record.ModulePath != nil {
 		fields = append(fields, "module_path", record.GetModulePath())
 	}
@@ -32,15 +32,20 @@ func forwardNativeLog(record *pb.LogRecord) {
 		fields = append(fields, "line", record.GetLine())
 	}
 
+	nativeLogger := logger.Logger.WithName("livekit_ffi")
+	if record.Target != nil {
+		nativeLogger = nativeLogger.WithComponent(record.GetTarget())
+	}
+
 	msg := record.GetMessage()
 	switch level {
 	case pb.LogLevel_LOG_ERROR:
-		logger.Logger.Errorw(msg, nil, fields...)
+		nativeLogger.Errorw(msg, nil, fields...)
 	case pb.LogLevel_LOG_WARN:
-		logger.Logger.Warnw(msg, nil, fields...)
+		nativeLogger.Warnw(msg, nil, fields...)
 	case pb.LogLevel_LOG_INFO:
-		logger.Logger.Infow(msg, fields...)
+		nativeLogger.Infow(msg, fields...)
 	default: // DEBUG and TRACE share the worker's most verbose level.
-		logger.Logger.Debugw(msg, fields...)
+		nativeLogger.Debugw(msg, fields...)
 	}
 }

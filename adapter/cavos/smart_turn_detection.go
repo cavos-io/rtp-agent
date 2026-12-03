@@ -3,13 +3,16 @@ package cavos
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/cavos-io/rtp-agent/adapter/cavos/spec"
 	"github.com/cavos-io/rtp-agent/adapter/pipecat"
@@ -117,7 +120,11 @@ func (s *SmartTurn) predict(ctx context.Context, samples []float32) (agent.Audio
 		TimeSteps: smartTurnTimeSteps,
 	})
 	if err != nil {
-		logger.Logger.Errorw("smart_turn.grpc_failed", err, "addr", s.addr)
+		if errors.Is(ctx.Err(), context.Canceled) && status.Code(err) == codes.Canceled {
+			logger.Logger.Debugw("smart_turn.grpc_canceled", "addr", s.addr, "error", err)
+		} else {
+			logger.Logger.Errorw("smart_turn.grpc_failed", err, "addr", s.addr)
+		}
 		return agent.AudioTurnResult{}, fmt.Errorf("cavos smart turn predict: %w", err)
 	}
 	result := agent.AudioTurnResult{

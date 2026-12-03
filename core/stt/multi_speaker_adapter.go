@@ -100,7 +100,7 @@ func (a *MultiSpeakerAdapter) Stream(ctx context.Context, language string) (Reco
 
 	ctx, cancel := context.WithCancel(ctx)
 	w := &multiSpeakerAdapterWrapper{
-		adapter:   a,
+		provider:  a.stt,
 		inner:     innerStream,
 		ctx:       ctx,
 		cancel:    cancel,
@@ -119,7 +119,7 @@ func (a *MultiSpeakerAdapter) Stream(ctx context.Context, language string) (Reco
 }
 
 type multiSpeakerAdapterWrapper struct {
-	adapter     *MultiSpeakerAdapter
+	provider    STT
 	inner       RecognizeStream
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -140,7 +140,7 @@ type multiSpeakerAdapterWrapper struct {
 
 type multiSpeakerInput struct {
 	frame *model.AudioFrame
-	flush bool
+	flush flushKind
 	end   bool
 }
 
@@ -204,7 +204,15 @@ func (w *multiSpeakerAdapterWrapper) PushFrame(frame *model.AudioFrame) error {
 	return w.enqueueInput(multiSpeakerInput{frame: frame})
 }
 
-func (w *multiSpeakerAdapterWrapper) Flush() error {
+func (w *multiSpeakerAdapterWrapper) ManualFlush() bool {
+	return SupportsManualFlush(w.provider, w.inner)
+}
+
+func (w *multiSpeakerAdapterWrapper) Flush() error { return w.flush(ordinaryFlush) }
+
+func (w *multiSpeakerAdapterWrapper) flushTurnBoundary() error { return w.flush(turnBoundaryFlush) }
+
+func (w *multiSpeakerAdapterWrapper) flush(kind flushKind) error {
 	w.mu.Lock()
 	if w.inputEnded {
 		w.mu.Unlock()
@@ -216,7 +224,7 @@ func (w *multiSpeakerAdapterWrapper) Flush() error {
 	}
 	w.ensureDoneChLocked()
 	w.mu.Unlock()
-	return w.enqueueInput(multiSpeakerInput{flush: true})
+	return w.enqueueInput(multiSpeakerInput{flush: kind})
 }
 
 func (w *multiSpeakerAdapterWrapper) EndInput() error {
@@ -353,8 +361,8 @@ func (w *multiSpeakerAdapterWrapper) run() {
 				if !ok {
 					return
 				}
-				if input.flush {
-					if err := w.inner.Flush(); err != nil {
+				if input.flush != noFlush {
+					if err := input.flush.forward(w.provider, w.inner); err != nil {
 						w.sendErr(err)
 					}
 					continue

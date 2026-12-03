@@ -320,12 +320,12 @@ func (a *AgentActivity) applyDetectorEndpointingDefaults() {
 	}
 }
 
-func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language string, minDelay, maxDelay float64) float64 {
+func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language string, minDelay, maxDelay float64) (delay float64, negative bool) {
 	r := &a.Session.turnStream
 	generation, request, stream := r.snapshot(a)
 	if stream == nil || request == nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Float64(telemetry.AttrEOUDelay, minDelay), attribute.String(telemetry.AttrEOULanguage, language), attribute.Bool(telemetry.AttrEOUFromCache, false), attribute.Bool(telemetry.AttrEOUFallback, true))
-		return minDelay
+		return minDelay, false
 	}
 	cached := false
 	select {
@@ -335,14 +335,14 @@ func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language 
 	}
 	span := trace.SpanFromContext(ctx)
 	result, ok := a.streamingTurnPrediction(ctx)
-	delay := minDelay
+	delay = minDelay
 	// An attempted prediction that cannot establish completion gets the same
 	// conservative delay as incomplete speech. No-request fallback above stays
 	// at the minimum. This intentionally differs from Python's timeout policy.
 	if !ok || !result.IsComplete {
 		delay = maxDelay
 	}
-	threshold, _ := stream.UnlikelyThreshold(language)
+	threshold, hasThreshold := stream.UnlikelyThreshold(language)
 	attrs := []attribute.KeyValue{attribute.Float64(telemetry.AttrEOUDelay, delay), attribute.String(telemetry.AttrEOULanguage, language), attribute.Float64(telemetry.AttrEOUUnlikelyThreshold, threshold), attribute.Bool(telemetry.AttrEOUFromCache, cached), attribute.String("gen_ai.request.model", stream.Model()), attribute.String("gen_ai.provider.name", stream.Provider())}
 	if ok {
 		attrs = append(attrs, attribute.Float64(telemetry.AttrEOUProbability, result.Probability), attribute.Float64(telemetry.AttrEOUInferenceDuration, result.InferenceMs/1000))
@@ -359,7 +359,7 @@ func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language 
 		attrs = append(attrs, attribute.Bool(telemetry.AttrEOUFallback, true))
 	}
 	span.SetAttributes(attrs...)
-	return delay
+	return delay, ok && hasThreshold && result.Probability < threshold
 }
 
 // A stalled audio source may generate EOS without another VAD event. It must

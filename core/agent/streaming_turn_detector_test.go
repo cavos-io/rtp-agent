@@ -167,20 +167,23 @@ func TestStreamingTurnPauseResumeAndLateResult(t *testing.T) {
 		t.Fatal("old generation remains current")
 	}
 	second.reply <- AudioTurnResult{Probability: .1}
-	if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+	if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 		t.Fatalf("delay %v", got)
 	}
 }
 func TestStreamingTurnPredictionOutcomes(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		result  AudioTurnResult
-		err     error
-		timeout bool
-		want    float64
+		negative bool
+		name     string
+		result   AudioTurnResult
+		err      error
+		timeout  bool
+		want     float64
 	}{
 		{name: "complete", result: AudioTurnResult{Probability: .9, IsComplete: true}, want: .3},
-		{name: "incomplete", result: AudioTurnResult{Probability: .1}, want: 2.5},
+		{name: "incomplete", result: AudioTurnResult{Probability: .1}, want: 2.5, negative: true},
+		{name: "server incomplete above threshold", result: AudioTurnResult{Probability: .6}, want: 2.5},
+		{name: "at threshold", result: AudioTurnResult{Probability: .5, IsComplete: true}, want: .3},
 		{name: "error", err: errors.New("inference failed"), want: 2.5},
 		{name: "timeout", timeout: true, want: 2.5},
 		{name: "invalid", result: AudioTurnResult{Probability: math.NaN(), IsComplete: true}, want: 2.5},
@@ -198,8 +201,8 @@ func TestStreamingTurnPredictionOutcomes(t *testing.T) {
 			} else if !tc.timeout {
 				call.reply <- tc.result
 			}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != tc.want {
-				t.Fatalf("delay %v want %v", got, tc.want)
+			if got, negative := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != tc.want || negative != tc.negative {
+				t.Fatalf("delay %v, negative %v; want %v, %v", got, negative, tc.want, tc.negative)
 			}
 			if tc.timeout {
 				select {
@@ -234,7 +237,7 @@ func TestStreamingTurnTimeoutRetainsFallback(t *testing.T) {
 					t.Fatal("timeout did not cancel inference")
 				}
 				before := time.Now()
-				if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+				if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 					t.Fatalf("retained timeout delay %v, want 2.5", got)
 				}
 				if !time.Now().Equal(before) {
@@ -257,7 +260,7 @@ func TestStreamingTurnTimeoutRetainsFallback(t *testing.T) {
 				default:
 				}
 				for range 2 {
-					if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+					if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 						t.Fatalf("repeated endpointing delay %v, want 2.5", got)
 					}
 				}
@@ -306,7 +309,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 				a.Session.turnStream.activate(a)
 				stream = d.streams[1]
 			}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
+			if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
 				t.Fatalf("no-request delay after %s = %v, want .3", action, got)
 			}
 			turnVAD(a, vad.VADEventStartOfSpeech, 2, .1, 0)
@@ -315,7 +318,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 			old.reply <- AudioTurnResult{Probability: .1}
 			<-oldRequest.done
 			nextTurnCall(t, stream).reply <- AudioTurnResult{Probability: .9, IsComplete: true}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
+			if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
 				t.Fatalf("next complete prediction delay %v, want .3", got)
 			}
 		})

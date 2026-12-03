@@ -101,7 +101,8 @@ func (s *STT) InputSampleRate() uint32 {
 }
 
 func (s *STT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, InterimResults: false, Diarization: false, OfflineRecognize: true}
+	return stt.STTCapabilities{Streaming: true,
+		ManualFlush: true, InterimResults: false, Diarization: false, OfflineRecognize: true}
 }
 
 func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream, error) {
@@ -323,7 +324,10 @@ func (s *gnaniSTTStream) Flush() error {
 	if s.closed {
 		return io.ErrClosedPipe
 	}
-	return s.writeBufferedChunksLocked()
+	if err := s.writeBufferedChunksLocked(); err != nil {
+		return err
+	}
+	return s.conn.WriteJSON(map[string]string{"type": "commit"})
 }
 
 func (s *gnaniSTTStream) Close() error {
