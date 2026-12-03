@@ -9,6 +9,10 @@ func (s *AgentSession) speakingStallDiagnostics() []any {
 	s.mu.Lock()
 	activity, controller := s.activity, s.audioOutputController
 	s.mu.Unlock()
+	// Session pause tracking wraps the transport and hides optional methods.
+	if tracked, ok := controller.(*pauseTrackingOutput); ok {
+		controller = tracked.AudioOutputController
+	}
 	var paused, resumeAge any
 	if state, ok := controller.(interface{ AudioOutputState() (bool, time.Time) }); ok {
 		isPaused, resumedAt := state.AudioOutputState()
