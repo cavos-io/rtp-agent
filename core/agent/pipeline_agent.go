@@ -1866,16 +1866,12 @@ func (va *PipelineAgent) startActiveTTSSegment(ctx context.Context, session *Age
 	input := make(chan string, 100)
 	transcriptSync := NewTranscriptSynchronizer(0)
 	useAlignedTranscript := va.useTTSAlignedTranscript(session)
-	published := &publishedTranscript{}
-	var transcriptionDone <-chan struct{}
-	textForwardDone := closedChannel()
-	ttsTextCh := (<-chan string)(input)
 	if useAlignedTranscript {
-		transcriptionDone = closedChannel()
-	} else {
-		transcriptionDone = va.forwardAgentOutputTranscription(session, transcriptSync, published)
-		ttsTextCh, textForwardDone = va.forwardTextToTranscriptSynchronizer(ctx, input, transcriptSync)
+		transcriptSync.ExpectTimedText()
 	}
+	published := &publishedTranscript{}
+	transcriptionDone := va.forwardAgentOutputTranscription(session, transcriptSync, published)
+	ttsTextCh, textForwardDone := va.forwardTextToTranscriptSynchronizer(ctx, input, transcriptSync)
 	ttsGen, err := PerformTTSInference(ctx, va.tts, ttsTextCh, va.ttsInferenceOptions(session)...)
 	if err != nil {
 		close(input)
@@ -1885,7 +1881,7 @@ func (va *PipelineAgent) startActiveTTSSegment(ctx context.Context, session *Age
 		return nil, err
 	}
 	if useAlignedTranscript {
-		transcriptionDone = va.forwardAlignedAgentOutputTranscription(session, ttsGen.TimedTextCh, published)
+		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
 	}
 	return &activeTTSSegment{
 		input:             input,
@@ -2081,19 +2077,31 @@ func (va *PipelineAgent) forwardedAssistantTextAfterInterruption(ctx context.Con
 	if session.activity != nil {
 		session.activity.holdUserTranscriptsUntil(time.Now())
 	}
+	committed := func(text, source string) string {
+		session.Logger().Infow("interrupted_speech.committed",
+			"played_ms", ev.PlaybackPosition.Milliseconds(),
+			"source", source,
+			"stored_chars", len(text),
+			"generated_chars", len(generatedText))
+		return text
+	}
 	if ev.PlaybackPosition <= 0 {
-		return ""
+		return committed("", "none")
 	}
 	if ev.HasSynchronizedTranscript || ev.SynchronizedTranscript != "" {
-		return ev.SynchronizedTranscript
+		return committed(ev.SynchronizedTranscript, "playback_transcript")
 	}
 	// No transport-level sync: commit only the caption text that actually reached the caller.
 	// Without this the killed tail is stored as if spoken, and the LLM believes it said it.
 	// An empty caption means nothing intelligible was heard; never fall back to the full text.
 	if ttsGen != nil {
-		return ttsGen.PublishedTranscript
+		source := "published_caption"
+		if ttsGen.timedTextDone != nil {
+			source = "aligned_caption"
+		}
+		return committed(ttsGen.PublishedTranscript, source)
 	}
-	return generatedText
+	return committed(generatedText, "generated_text")
 }
 
 func (va *PipelineAgent) precomputeLLMGeneration(ctx context.Context, session *AgentSession, opts pipelineReplyOptions) (*LLMGenerationData, error) {
@@ -2314,19 +2322,13 @@ func llmCachedPromptTokens(usage *llm.CompletionUsage) int {
 func (va *PipelineAgent) synthesizeSpeech(ctx context.Context, session *AgentSession, textCh <-chan string, speech *SpeechHandle) (*TTSGenerationData, error) {
 	transcriptSync := NewTranscriptSynchronizer(0)
 	useAlignedTranscript := va.useTTSAlignedTranscript(session)
-	published := &publishedTranscript{}
-	var transcriptionDone <-chan struct{}
-	ttsTextCh := textCh
-	cancelTextForward := func() {}
-	textForwardDone := closedChannel()
 	if useAlignedTranscript {
-		transcriptionDone = closedChannel()
-	} else {
-		transcriptionDone = va.forwardAgentOutputTranscription(session, transcriptSync, published)
-		forwardCtx, cancel := context.WithCancel(ctx)
-		cancelTextForward = cancel
-		ttsTextCh, textForwardDone = va.forwardTextToTranscriptSynchronizer(forwardCtx, textCh, transcriptSync)
+		transcriptSync.ExpectTimedText()
 	}
+	published := &publishedTranscript{}
+	transcriptionDone := va.forwardAgentOutputTranscription(session, transcriptSync, published)
+	forwardCtx, cancelTextForward := context.WithCancel(ctx)
+	ttsTextCh, textForwardDone := va.forwardTextToTranscriptSynchronizer(forwardCtx, textCh, transcriptSync)
 	cleanupTextForward := func() {
 		cancelTextForward()
 		<-textForwardDone
@@ -2340,7 +2342,7 @@ func (va *PipelineAgent) synthesizeSpeech(ctx context.Context, session *AgentSes
 	}
 	defer cleanupTextForward()
 	if useAlignedTranscript {
-		transcriptionDone = va.forwardAlignedAgentOutputTranscription(session, ttsGen.TimedTextCh, published)
+		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
 	}
 	return va.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, transcriptionDone, speech, published)
 }
@@ -2355,12 +2357,11 @@ func (va *PipelineAgent) playTTSGeneration(ctx context.Context, session *AgentSe
 	}
 	transcriptSync := NewTranscriptSynchronizer(0)
 	published := &publishedTranscript{}
-	transcriptionDone := va.forwardAgentOutputTranscription(session, transcriptSync, published)
 	if va.useTTSAlignedTranscript(session) {
-		transcriptSync.Close()
-		<-transcriptionDone
-		transcriptionDone = va.forwardAlignedAgentOutputTranscription(session, ttsGen.TimedTextCh, published)
+		transcriptSync.ExpectTimedText()
+		ttsGen.timedTextDone = forwardTimedTextToTranscriptSynchronizer(ttsGen.TimedTextCh, transcriptSync)
 	}
+	transcriptionDone := va.forwardAgentOutputTranscription(session, transcriptSync, published)
 	return va.playTTSGenerationWithTranscript(ctx, session, ttsGen, transcriptSync, transcriptionDone, speech, published)
 }
 
@@ -2368,7 +2369,12 @@ func (va *PipelineAgent) playTTSGenerationWithTranscript(ctx context.Context, se
 	// Every return path below drains transcriptionDone first, so the forwarder goroutine has
 	// finished by the time this runs and pub.text is the caption prefix that reached the caller.
 	if pub != nil && ttsGen != nil {
-		defer func() { ttsGen.PublishedTranscript = pub.text }()
+		defer func() {
+			ttsGen.PublishedTranscript = pub.text
+			if reason := transcriptSync.TimedTextFallback(); reason != "" && ttsGen.ForwardedAudio {
+				session.Logger().Infow("aligned_transcript.fallback", "reason", reason)
+			}
+		}()
 	}
 	startedSpeaking := false
 	playbackTiming, unsubscribePlayback := observePlaybackTiming(session)
@@ -2389,6 +2395,23 @@ func (va *PipelineAgent) playTTSGenerationWithTranscript(ctx context.Context, se
 			return ttsGen, ctx.Err()
 		case f, ok := <-ttsGen.AudioCh:
 			if !ok {
+				if ttsGen.timedTextDone != nil {
+					select {
+					case <-ttsGen.timedTextDone:
+					case <-ctx.Done():
+					}
+				}
+				if ctx.Err() != nil {
+					transcriptSync.Discard()
+					<-transcriptionDone
+					va.clearAssistantPlayback(session)
+					return ttsGen, ctx.Err()
+				}
+				if speech != nil && speech.IsInterrupted() {
+					transcriptSync.Discard()
+					<-transcriptionDone
+					return ttsGen, nil
+				}
 				transcriptSync.Close()
 				<-transcriptionDone
 				va.flushAssistantPlayback(session)
@@ -2589,29 +2612,12 @@ func (va *PipelineAgent) forwardAgentOutputTranscription(session *AgentSession, 
 	return done
 }
 
-func (va *PipelineAgent) forwardAlignedAgentOutputTranscription(session *AgentSession, timedTextCh <-chan tts.TimedString, pub *publishedTranscript) <-chan struct{} {
+func forwardTimedTextToTranscriptSynchronizer(timedTextCh <-chan tts.TimedString, syncer *TranscriptSynchronizer) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var transcript strings.Builder
 		for timedText := range timedTextCh {
-			if timedText.Text == "" {
-				continue
-			}
-			transcript.WriteString(timedText.Text)
-			session.EmitAgentOutputTranscribed(AgentOutputTranscribedEvent{
-				Transcript: timedText.Text,
-			})
-		}
-		text := transcript.String()
-		if pub != nil {
-			pub.text = text
-		}
-		if text != "" {
-			session.EmitAgentOutputTranscribed(AgentOutputTranscribedEvent{
-				Transcript: text,
-				IsFinal:    true,
-			})
+			syncer.PushTimedText(timedText)
 		}
 	}()
 	return done
