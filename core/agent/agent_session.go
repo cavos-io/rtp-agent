@@ -3697,6 +3697,48 @@ func (s *AgentSession) isTearingDown() bool {
 	}
 }
 
+func (s *AgentSession) commitInFlightSpeechForClose(ctx context.Context, activity *AgentActivity) {
+	if activity == nil {
+		return
+	}
+	activity.queueMu.Lock()
+	wasPaused := activity.schedulingPaused
+	activity.queueMu.Unlock()
+	if !wasPaused {
+		activity.PauseScheduling()
+		defer activity.ResumeScheduling()
+	}
+	current := activity.CurrentSpeech()
+	if _, err := activity.interruptHandles(true, true); err != nil {
+		s.Logger().Warnw("session_close.interrupt_failed", err)
+	}
+	if current == nil || current.IsDone() {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	waitCtx, cancel := ctx, context.CancelFunc(func() {})
+	if timeout := s.Options.SessionCloseTranscriptTimeout; timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, time.Duration(timeout*float64(time.Second)))
+	}
+	defer cancel()
+	started := time.Now()
+	err := current.Wait(waitCtx)
+	committedChars := 0
+	for _, item := range current.ChatItems() {
+		if msg, ok := item.(*llm.ChatMessage); ok && msg.Role == llm.ChatRoleAssistant {
+			committedChars += len(msg.TextContent())
+		}
+	}
+	fields := []any{"speech_id", current.ID, "committed_chars", committedChars,
+		"wait_ms", time.Since(started).Milliseconds(), "timed_out", errors.Is(err, context.DeadlineExceeded)}
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		fields = append(fields, "error", err.Error())
+	}
+	s.Logger().Infow("session_close.in_flight_speech", fields...)
+}
+
 func (s *AgentSession) stop(ctx context.Context, commitPendingUserTurn bool) error {
 	if err := s.acquireLifecycle(ctx); err != nil {
 		return err
@@ -3712,6 +3754,14 @@ func (s *AgentSession) stop(ctx context.Context, commitPendingUserTurn bool) err
 		runAgentSessionPreCloseCallbacks(s.Logger(), preCloseCallbacks)
 		return nil
 	}
+	closingActivity := s.activity
+	if ctx != nil && ctx.Value(sessionCloseTraceKey{}) != nil {
+		closingActivity = nil
+	}
+	s.mu.Unlock()
+	s.commitInFlightSpeechForClose(ctx, closingActivity)
+
+	s.mu.Lock()
 	s.signalTeardown()
 
 	usageLoopDone := s.usageLoopDone
