@@ -266,3 +266,86 @@ func TestFalseInterruptionResumeAllowsHeldSpeechOnset(t *testing.T) {
 		t.Fatal("old resolution resumed over the held speech onset")
 	}
 }
+
+func falseInterruptionPauseState(activity *AgentActivity) (*pausedSpeechInfo, bool) {
+	activity.falseInterruptionMu.Lock()
+	defer activity.falseInterruptionMu.Unlock()
+	return activity.pausedSpeech, activity.falseInterruptionTimer != nil
+}
+
+func setPendingEOUDetection(activity *AgentActivity, pending bool) {
+	activity.eouMu.Lock()
+	defer activity.eouMu.Unlock()
+	if pending {
+		activity.eouDone = make(chan struct{})
+	} else {
+		activity.eouDone = nil
+	}
+}
+
+func TestFalseInterruptionDefersResumeWhileEOUPending(t *testing.T) {
+	activity, output, _ := newFalseInterruptionTimingActivity(t)
+	paused, _ := falseInterruptionPauseState(activity)
+	setPendingEOUDetection(activity, true)
+	activity.resumeFalseInterruption()
+	if got, armed := falseInterruptionPauseState(activity); output.resumeCount != 0 || got != paused || !armed {
+		t.Fatalf("resume while end of turn pending: resumes=%d kept=%v armed=%v", output.resumeCount, got == paused, armed)
+	}
+	setPendingEOUDetection(activity, false)
+	select {
+	case ev := <-activity.Session.AgentFalseInterruptionEvents():
+		if !ev.Resumed {
+			t.Fatal("deferred resume did not resume")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deferred resume never fired")
+	}
+	if output.resumeCount != 1 {
+		t.Fatalf("resumes = %d, want 1", output.resumeCount)
+	}
+}
+
+func TestFalseInterruptionResumesAfterHoldCap(t *testing.T) {
+	activity, output, _ := newFalseInterruptionTimingActivity(t)
+	activity.falseInterruptionMu.Lock()
+	activity.pausedSpeech.pausedAt = time.Now().Add(-10 * time.Second)
+	activity.falseInterruptionMu.Unlock()
+	setPendingEOUDetection(activity, true)
+	activity.resumeFalseInterruption()
+	if output.resumeCount != 1 {
+		t.Fatalf("resumes past hold cap = %d, want 1", output.resumeCount)
+	}
+}
+
+func TestFalseInterruptionTurnCommitCancelsDeferredResume(t *testing.T) {
+	activity, output, _ := newFalseInterruptionTimingActivity(t)
+	setPendingEOUDetection(activity, true)
+	activity.resumeFalseInterruption()
+	if _, armed := falseInterruptionPauseState(activity); output.resumeCount != 0 || !armed {
+		t.Fatalf("resume was not deferred: resumes=%d armed=%v", output.resumeCount, armed)
+	}
+	if activity.cancelPausedFalseInterruption(true) == nil {
+		t.Fatal("turn commit found no deferred pause")
+	}
+	setPendingEOUDetection(activity, false)
+	select {
+	case <-activity.Session.AgentFalseInterruptionEvents():
+		t.Fatal("stale deferred timer resolved the committed turn")
+	case <-time.After(400 * time.Millisecond):
+	}
+	if output.resumeCount != 0 {
+		t.Fatalf("stale deferred timer resumed output %d times", output.resumeCount)
+	}
+}
+
+func TestFalseInterruptionManualModeDoesNotDefer(t *testing.T) {
+	activity, output, _ := newFalseInterruptionTimingActivity(t)
+	activity.OnFinalTranscript(&stt.SpeechEvent{
+		Type:         stt.SpeechEventFinalTranscript,
+		Alternatives: []stt.SpeechData{{Text: "genuine delayed speech", Confidence: 0.9}},
+	})
+	activity.resumeFalseInterruption()
+	if output.resumeCount != 1 {
+		t.Fatalf("manual-mode resumes = %d, want 1", output.resumeCount)
+	}
+}

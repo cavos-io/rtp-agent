@@ -265,6 +265,7 @@ type pausedSpeechInfo struct {
 	agentState        AgentState
 	timeout           time.Duration
 	awaitedTranscript bool
+	pausedAt          time.Time
 }
 
 // A resumed interruption is provisional: a delayed transcript can still claim it.
@@ -849,6 +850,13 @@ func (a *AgentActivity) pendingEOUDetection() (<-chan struct{}, bool) {
 		return nil, false
 	}
 	return a.eouDone, true
+}
+
+func (a *AgentActivity) userTurnDecisionPending() bool {
+	if _, ok := a.pendingEOUDetection(); ok {
+		return true
+	}
+	return a.pendingUserTurnCompletion()
 }
 
 func (a *AgentActivity) pendingUserTurnCompletion() bool {
@@ -2883,6 +2891,7 @@ func (a *AgentActivity) pauseCurrentSpeechForFalseInterruption(timeout time.Dura
 		handle:     current,
 		agentState: a.Session.AgentState(),
 		timeout:    timeout,
+		pausedAt:   time.Now(),
 	}
 	a.falseInterruptionMu.Unlock()
 
@@ -3017,6 +3026,17 @@ func (a *AgentActivity) resumeFalseInterruptionFor(paused *pausedSpeechInfo, tim
 	}
 	a.speechBoundaryMu.Unlock()
 	if a.commitHeldBargeIn() {
+		return
+	}
+	hold := time.Duration((a.Session.Options.MaxEndpointingDelay + a.Session.Options.FalseInterruptionTimeout) * float64(time.Second))
+	if a.userTurnDecisionPending() && time.Since(paused.pausedAt) < hold {
+		a.falseInterruptionMu.Lock()
+		if a.pausedSpeech == nil {
+			a.pausedSpeech = paused
+			a.armFalseInterruptionTimerLocked(paused, 250*time.Millisecond)
+		}
+		a.falseInterruptionMu.Unlock()
+		a.Session.Logger().Infow("false_interruption.resume_deferred", "reason", "user_turn_pending")
 		return
 	}
 	a.speechBoundaryMu.Lock()
