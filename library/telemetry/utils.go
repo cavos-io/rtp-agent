@@ -15,7 +15,7 @@ func LogMetrics(metrics AgentMetrics) {
 				"model_provider": m.Metadata.ModelProvider,
 			}
 		}
-		logger.Logger.Infow("LLM metrics",
+		logger.Logger.Debugw("LLM metrics",
 			"type", m.GetType(),
 			"ttft", m.TTFT,
 			"prompt_tokens", m.PromptTokens,
@@ -42,7 +42,7 @@ func LogMetrics(metrics AgentMetrics) {
 			inputCachedAudioTokens = m.InputTokenDetails.CachedTokensDetails.AudioTokens
 		}
 
-		logger.Logger.Infow("RealtimeModel metrics",
+		logger.Logger.Debugw("RealtimeModel metrics",
 			"type", m.GetType(),
 			"ttft", m.TTFT,
 			"input_tokens", m.InputTokens,
@@ -71,7 +71,7 @@ func LogMetrics(metrics AgentMetrics) {
 				"model_provider": m.Metadata.ModelProvider,
 			}
 		}
-		logger.Logger.Infow("TTS metrics",
+		logger.Logger.Debugw("TTS metrics",
 			"type", m.GetType(),
 			"ttfb", m.TTFB,
 			"audio_duration", m.AudioDuration,
@@ -84,7 +84,7 @@ func LogMetrics(metrics AgentMetrics) {
 				"model_provider": m.Metadata.ModelProvider,
 			}
 		}
-		logger.Logger.Infow("EOU metrics",
+		logger.Logger.Debugw("EOU metrics",
 			"type", m.GetType(),
 			"end_of_utterance_delay", m.EndOfUtteranceDelay,
 			"transcription_delay", m.TranscriptionDelay,
@@ -97,7 +97,7 @@ func LogMetrics(metrics AgentMetrics) {
 				"model_provider": m.Metadata.ModelProvider,
 			}
 		}
-		logger.Logger.Infow("STT metrics",
+		logger.Logger.Debugw("STT metrics",
 			"type", m.GetType(),
 			"audio_duration", m.AudioDuration,
 			"metadata", metadata,
@@ -109,7 +109,7 @@ func LogMetrics(metrics AgentMetrics) {
 				"model_provider": m.Metadata.ModelProvider,
 			}
 		}
-		logger.Logger.Infow("Interruption metrics",
+		logger.Logger.Debugw("Interruption metrics",
 			"type", m.GetType(),
 			"total_duration", m.TotalDuration,
 			"prediction_duration", m.PredictionDuration,
@@ -130,7 +130,7 @@ func LogMetrics(metrics AgentMetrics) {
 		if m.SessionStartedTime != nil && m.AvatarJoinedTime != nil {
 			avatarJoinLatency = m.AvatarJoinedTime.Sub(*m.SessionStartedTime).Seconds()
 		}
-		logger.Logger.Infow("Avatar metrics",
+		logger.Logger.Debugw("Avatar metrics",
 			"type", m.GetType(),
 			"avatar_join_latency", avatarJoinLatency,
 			"playback_latency", m.PlaybackLatency,

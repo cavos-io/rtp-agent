@@ -54,7 +54,7 @@ func (r *Runtime) observeLifecycle(s *Session, event *pb.RoomEvent) error {
 		return r.failSession(s, fmt.Errorf("%w: publisher disconnected", ErrSourceEnded))
 	}
 	if p := event.GetTrackUnpublished(); p != nil && s.microphone && p.GetParticipantIdentity() == s.participant {
-		delete(s.microphones, p.GetPublicationSid())
+		delete(s.microphonePreConnect, p.GetPublicationSid())
 	}
 	if tr := event.GetTrackUnsubscribed(); tr != nil && tr.GetTrackSid() == s.trackSID {
 		if s.microphone || s.reconnecting {

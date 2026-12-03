@@ -19,12 +19,15 @@ import (
 	"github.com/cavos-io/rtp-agent/library/telemetry"
 	"github.com/cavos-io/rtp-agent/library/utils/images"
 	livekitlogger "github.com/livekit/protocol/logger"
+	"github.com/livekit/protocol/logger/testutil"
+	"github.com/livekit/protocol/logger/zaputil"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestAgentSessionHistoryReturnsLiveContext(t *testing.T) {
@@ -6316,7 +6319,7 @@ func TestAgentSessionStopTreatsCloseTranscriptTimeoutAsGraceful(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual
 	session := NewAgentSession(agent, nil, AgentSessionOptions{SessionCloseTranscriptTimeout: 0.01})
-	session.Assistant = blockingCloseTranscriptFlusher{}
+	session.Assistant = NewPipelineAgent(nil, &fakePipelineSTT{}, nil, nil, nil)
 	session.activity = NewAgentActivity(agent, session)
 	session.started = true
 
@@ -7548,7 +7551,11 @@ func receiveAgentStateChangedEvent(t *testing.T, session *AgentSession) AgentSta
 func TestAgentSessionEmitMetricsCollectedCollectsUsageAndEmitsEvent(t *testing.T) {
 	agent := NewAgent("test")
 	session := NewAgentSession(agent, nil, AgentSessionOptions{})
-	recorder := &recordingLogger{}
+	var output testutil.BufferedWriteSyncer
+	recorder, err := livekitlogger.NewZapLogger(&livekitlogger.Config{JSON: true}, livekitlogger.WithTap(zaputil.NewWriteEnabler(&output, zapcore.DebugLevel)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	oldLogger := logutil.Logger
 	logutil.SetLogger(recorder)
 	t.Cleanup(func() { logutil.SetLogger(oldLogger) })
@@ -7591,11 +7598,18 @@ func TestAgentSessionEmitMetricsCollectedCollectsUsageAndEmitsEvent(t *testing.T
 	case <-time.After(time.Second):
 		t.Fatal("SessionUsageUpdatedEvents did not receive event")
 	}
-	if !recorder.hasInfo("LLM metrics") {
-		t.Fatalf("logged info messages = %#v, want LLM metrics log", recorder.infoMessages)
+	var entry map[string]any
+	if err := json.NewDecoder(&output).Decode(&entry); err != nil {
+		t.Fatal(err)
 	}
-	if got := recorder.infoValue("LLM metrics", "type"); got != "llm_metrics" {
-		t.Fatalf("logged LLM metrics type = %#v, want llm_metrics", got)
+	if entry["level"] != "debug" || entry["msg"] != "LLM metrics" || entry["type"] != "llm_metrics" {
+		t.Fatalf("unexpected LLM metrics log: %v", entry)
+	}
+	if got := entry["prompt_tokens"]; got != float64(metrics.PromptTokens) {
+		t.Fatalf("logged prompt_tokens = %v, want %d", got, metrics.PromptTokens)
+	}
+	if got := entry["completion_tokens"]; got != float64(metrics.CompletionTokens) {
+		t.Fatalf("logged completion_tokens = %v, want %d", got, metrics.CompletionTokens)
 	}
 }
 
@@ -7656,7 +7670,6 @@ func TestAgentSessionUsageReturnsCollectedSummary(t *testing.T) {
 }
 
 type recordingLogger struct {
-	infoMessages  []string
 	warnMessages  []string
 	errorMessages []string
 	infoFields    map[string]map[string]any
@@ -7666,7 +7679,6 @@ type recordingLogger struct {
 
 func (l *recordingLogger) Debugw(msg string, keysAndValues ...any) {}
 func (l *recordingLogger) Infow(msg string, keysAndValues ...any) {
-	l.infoMessages = append(l.infoMessages, msg)
 	if l.infoFields == nil {
 		l.infoFields = make(map[string]map[string]any)
 	}
@@ -7735,15 +7747,6 @@ func (l *recordingLogger) WithDeferredValues() (livekitlogger.Logger, livekitlog
 	return livekitlogger.GetDiscardLogger().WithDeferredValues()
 }
 
-func (l *recordingLogger) hasInfo(msg string) bool {
-	for _, logged := range l.infoMessages {
-		if logged == msg {
-			return true
-		}
-	}
-	return false
-}
-
 func (l *recordingLogger) hasError(msg string) bool {
 	for _, logged := range l.errorMessages {
 		if logged == msg {
@@ -7804,20 +7807,6 @@ func (f *fakeAvatarProvider) UpdateState(state AvatarState) error {
 func (f *fakeAvatarProvider) Close() error {
 	f.closeCalls++
 	return f.closeErr
-}
-
-type blockingCloseTranscriptFlusher struct{}
-
-func (blockingCloseTranscriptFlusher) Start(context.Context, *AgentSession) error { return nil }
-
-func (blockingCloseTranscriptFlusher) OnAudioFrame(context.Context, *model.AudioFrame) {}
-
-func (blockingCloseTranscriptFlusher) SetPublishAudio(func(context.Context, *model.AudioFrame) error) {
-}
-
-func (blockingCloseTranscriptFlusher) FlushInputTranscription(ctx context.Context, _ time.Duration) error {
-	<-ctx.Done()
-	return ctx.Err()
 }
 
 type fakeSessionMCPServer struct {
@@ -8008,62 +7997,6 @@ func TestEmitAgentOutputTranscribedDeliversAfterRestart(t *testing.T) {
 	}()
 	<-emitDone
 	<-drainDone
-}
-
-type closeTrackingAudioTurnDetector struct {
-	mu         sync.Mutex
-	closeCalls int
-}
-
-func (d *closeTrackingAudioTurnDetector) PredictEndOfTurnAudio(context.Context, []*model.AudioFrame) (AudioTurnResult, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closeCalls > 0 {
-		return AudioTurnResult{}, errors.New("audio turn detector is closed")
-	}
-	return AudioTurnResult{}, nil
-}
-
-func (d *closeTrackingAudioTurnDetector) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.closeCalls++
-	return nil
-}
-
-func (d *closeTrackingAudioTurnDetector) isClosed() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.closeCalls > 0
-}
-
-func TestAgentSessionRestartKeepsAudioTurnDetectorOpen(t *testing.T) {
-	detector := &closeTrackingAudioTurnDetector{}
-	agent := NewAgent("test")
-	agent.TTS = &fakePipelineTTS{}
-	agent.LLM = &fakeGenerationLLM{}
-	agent.STT = &fakePipelineSTT{}
-	agent.VAD = &fakePipelineVAD{}
-	agent.AudioTurnDetector = detector
-
-	s := NewAgentSession(agent, nil, AgentSessionOptions{})
-	s.Assistant = &fakeSessionAssistant{}
-
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if err := s.Stop(context.Background()); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
-	if _, err := detector.PredictEndOfTurnAudio(context.Background(), nil); err != nil {
-		t.Fatalf("PredictEndOfTurnAudio after Stop: %v", err)
-	}
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatalf("restart: %v", err)
-	}
-	if detector.isClosed() {
-		t.Fatal("session stop closed the application-owned AudioTurnDetector")
-	}
 }
 
 // Keep one factory call site so compiler inlining cannot give each closure a

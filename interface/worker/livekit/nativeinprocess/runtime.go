@@ -31,11 +31,12 @@ type Frame struct {
 	PCM []int16
 }
 type Session struct {
+	preConnectAdvertised                  atomic.Bool
 	preConnectStopped                     atomic.Bool
 	preConnectEnabled                     bool
 	preConnectComplete                    bool
 	preConnectTimeout                     time.Duration
-	preConnectReader                      *preConnectReader
+	preConnectReaders                     map[string]*preConnectReader
 	preConnectAudio                       chan PreConnectAudio
 	participants                          map[string]bool // protected by mu
 	departures                            chan string
@@ -64,7 +65,7 @@ type Session struct {
 	stopWake                              func() bool
 	explicitSelection                     bool
 	microphone                            bool
-	microphones                           map[string]bool
+	microphonePreConnect                  map[string]bool
 	inputSID                              atomic.Value
 	outputSubscribed                      chan struct{}
 	outputSubscribedOnce                  bool
@@ -92,7 +93,7 @@ type Session struct {
 
 func newSession(ctx context.Context, capacity int) *Session {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan string, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphones: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
+	return &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan string, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphonePreConnect: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
 }
 func (s *Session) Frames() <-chan Frame  { return s.frames }
 func (s *Session) Done() <-chan struct{} { return s.done }
@@ -243,6 +244,7 @@ func Open(path string) (*Runtime, error) {
 	if !nativeClaimed.CompareAndSwap(false, true) {
 		return nil, errors.New("native runtime already claimed")
 	}
+	go forwardNativeLogs(callbacks.logs)
 	if e := startNative(path); e != nil {
 		return nil, e
 	}
@@ -306,7 +308,7 @@ func (r *Runtime) connectSelected(ctx context.Context, url, token, participant, 
 	s.departuresEnabled = departures
 	s.inputSID.Store(sid)
 	if microphone {
-		s.microphones[sid] = true
+		s.microphonePreConnect[sid] = false
 	}
 	s.participant = participant
 	s.trackSID = sid
@@ -523,8 +525,10 @@ func (r *Runtime) run() {
 	for {
 		var err error
 		for s := range r.sessions {
-			if reader := s.preConnectReader; reader != nil && (s.preConnectStopped.Load() || !time.Now().Before(reader.deadline)) {
-				s.stopPreConnect()
+			for sid, reader := range s.preConnectReaders {
+				if s.preConnectStopped.Load() || !time.Now().Before(reader.deadline) {
+					s.discardPreConnect(sid)
+				}
 			}
 			for _, reader := range s.chatReaders {
 				if !time.Now().Before(reader.deadline) {
@@ -543,7 +547,7 @@ func (r *Runtime) run() {
 			}
 			if !s.rebindDeadline.IsZero() && !time.Now().Before(s.rebindDeadline) {
 				cause := errors.New("native track resubscription timed out")
-				if s.microphone && s.awaitingTrack && !s.reconnecting && !s.microphones[s.trackSID] {
+				if _, published := s.microphonePreConnect[s.trackSID]; s.microphone && s.awaitingTrack && !s.reconnecting && !published {
 					cause = fmt.Errorf("%w: unpublished microphone was not replaced", ErrSourceEnded)
 				}
 				if e := r.failSession(s, cause); e != nil {
