@@ -7670,6 +7670,7 @@ func TestAgentSessionUsageReturnsCollectedSummary(t *testing.T) {
 }
 
 type recordingLogger struct {
+	infoMessages  []string
 	warnMessages  []string
 	errorMessages []string
 	infoFields    map[string]map[string]any
@@ -7679,6 +7680,7 @@ type recordingLogger struct {
 
 func (l *recordingLogger) Debugw(msg string, keysAndValues ...any) {}
 func (l *recordingLogger) Infow(msg string, keysAndValues ...any) {
+	l.infoMessages = append(l.infoMessages, msg)
 	if l.infoFields == nil {
 		l.infoFields = make(map[string]map[string]any)
 	}

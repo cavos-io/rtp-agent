@@ -619,7 +619,10 @@ func TestMultiSpeakerAdapterCloseDoesNotPanicBlockedPushFrame(t *testing.T) {
 }
 
 func TestMultiSpeakerAdapterWrapperForwardsEndInput(t *testing.T) {
-	inner := &fakeMultiSpeakerStream{nextErr: io.EOF, callCh: make(chan struct{}, 1)}
+	// Keep the inner stream alive while verifying input forwarding.
+	nextDone := make(chan struct{})
+	defer close(nextDone)
+	inner := &fakeMultiSpeakerStream{nextErr: io.EOF, nextBlock: nextDone, callCh: make(chan struct{}, 1)}
 	wrapper := &multiSpeakerAdapterWrapper{
 		inner:    inner,
 		ctx:      context.Background(),
