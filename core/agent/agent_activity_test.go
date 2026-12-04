@@ -5797,6 +5797,43 @@ func TestAgentActivitySkipReplyCommitKeepsStaleSpeechAnchor(t *testing.T) {
 	}
 }
 
+func TestAgentActivityEOUCommitKeepsStaleSpeechAnchor(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeSTT
+	agent.TurnDetector = thresholdTurnDetector{
+		probability: 0.9,
+		thresholds:  map[string]float64{"en-US": 0.5},
+	}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{
+		MinEndpointingDelay: 0.01,
+		MaxEndpointingDelay: 0.02,
+	})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.userTurnMu.Lock()
+	activity.staleSpeechAnchor = true
+	activity.userTurnMu.Unlock()
+	session.UpdateUserState(UserStateSpeaking)
+	session.UpdateUserState(UserStateListening)
+	activity.runEOUDetection(EndOfTurnInfo{
+		SkipReply:            true,
+		NewTranscript:        "halo",
+		TranscriptConfidence: 0.9,
+		Language:             "en-US",
+	})
+	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := activity.WaitForInactive(waitCtx); err != nil {
+		t.Fatalf("WaitForInactive error = %v", err)
+	}
+	if got := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; got != true {
+		t.Fatalf("stale_speech_anchor = %#v, want true on the EOU commit path", got)
+	}
+}
+
 func TestAgentActivityDiscardedStaleFinalDoesNotFlagNextInterimTurn(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual

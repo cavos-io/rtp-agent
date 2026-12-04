@@ -112,6 +112,8 @@ type EndOfTurnInfo struct {
 	sttRequestIDs        []string
 	sttEvents            []sttTraceEvent
 	manualCommit         bool
+	staleSpeechAnchor    bool
+	staleSpeechAnchorSet bool
 }
 
 // AgentActivity handles the internal event loops, I/O processing, and
@@ -3551,8 +3553,11 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.turnTelemetry.finish(info.eouTrace, "committed", time.Time{})
 	}
 	a.userTurnMu.Lock()
-	staleSpeechAnchor := a.staleSpeechAnchor
-	a.staleSpeechAnchor = false
+	staleSpeechAnchor := info.staleSpeechAnchor
+	if !info.staleSpeechAnchorSet {
+		staleSpeechAnchor = a.staleSpeechAnchor
+		a.staleSpeechAnchor = false
+	}
 	a.userTurnMu.Unlock()
 	turnMetrics := func(hookDelay float64) map[string]any {
 		metrics := metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
@@ -4664,6 +4669,10 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			timeToUnixSeconds(time.Now()),
 		)
 		info.EndOfTurnDelaySet = validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt)
+		a.userTurnMu.Lock()
+		info.staleSpeechAnchor = a.staleSpeechAnchor
+		info.staleSpeechAnchorSet = true
+		a.userTurnMu.Unlock()
 		a.eouMu.Lock()
 		current := a.eouDone == done && ctx.Err() == nil
 		if !current {
