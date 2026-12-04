@@ -131,7 +131,7 @@ func TestSynthesizeWithStreamDoesNotRecordInternalSpan(t *testing.T) {
 
 	spans := recorder.Ended()
 	if len(spans) != 0 {
-		t.Fatalf("ended spans = %#v, want no internal TTS span", spans)
+		t.Fatalf("ended spans = %d (first attributes %v), want no internal TTS span", len(spans), spanAttributes(spans[0].Attributes()))
 	}
 	parent.End()
 	spans = recorder.Ended()

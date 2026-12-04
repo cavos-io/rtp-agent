@@ -104,6 +104,8 @@ type EndOfTurnInfo struct {
 
 	endpointingNotBefore time.Time
 	sttRequestIDs        []string
+	staleSpeechAnchor    bool
+	staleSpeechAnchorSet bool
 }
 
 // AgentActivity handles the internal event loops, I/O processing, and
@@ -184,6 +186,9 @@ type AgentActivity struct {
 	userTurnLimitStartedAt           time.Time
 	userTurnLimitTranscript          string
 	userTurnLimitWordCount           int
+
+	staleSpeechAnchor bool
+	finalSpeechSeq    uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -2289,6 +2294,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		speakerID = ev.Alternatives[0].SpeakerID
 	}
 	if transcript == "" {
+		a.claimSpeechOnsetForDroppedFinal()
 		return
 	}
 	if !replay && a.adaptiveInterruptionActive() && a.Session.AgentStateValue() == AgentStateSpeaking {
@@ -2297,6 +2303,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 	if a.shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev) {
 		a.Session.Logger().Debugw("dropping stale final transcript before agent speech end", "transcript", transcript)
+		a.claimSpeechOnsetForDroppedFinal()
 		return
 	}
 	if a.Session != nil {
@@ -2309,6 +2316,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 	if rejectsZeroConfidenceTranscript(transcript, confidence) {
 		a.Session.Logger().Warnw("skipping zero-confidence final transcript", nil, "transcript", transcript)
+		a.claimSpeechOnsetForDroppedFinal()
 		return
 	}
 	if a.isInterimCommittedTurn() {
@@ -2318,6 +2326,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		// — it must not re-trigger an interrupt or a second reply for an utterance
 		// the agent has already answered.
 		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
+		a.claimSpeechOnsetForDroppedFinal()
 		return
 	}
 
@@ -2326,6 +2335,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		finalTranscriptAt = time.Now()
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
+	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
 	if sttOwnsTiming || a.userSpeechStoppedAt.IsZero() {
 		if ev.SpeechStartTime != nil && (a.userSpeechStartedAt.IsZero() || (sttOwnsTiming && !a.pendingUserTranscriptPresent)) {
@@ -2343,6 +2353,10 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 	a.resolvedEmptyTurn = nil
 	startedSpeakingAt, stoppedSpeakingAt, transcriptionDelay, transcriptionDelaySet := a.finalTranscriptTiming(finalTranscriptAt)
+	if !a.pendingUserTranscriptPresent {
+		a.staleSpeechAnchor = speechSeq == a.finalSpeechSeq
+		a.finalSpeechSeq = speechSeq
+	}
 	pendingTranscript := strings.TrimSpace(strings.Join([]string{a.pendingUserTranscript, transcript}, " "))
 	matchesPreflightTranscript := a.pendingPreflightTranscript != "" && pendingTranscript == a.pendingPreflightTranscript
 	confidenceSum := a.pendingTranscriptConfidenceSum + confidence
@@ -3464,6 +3478,26 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	turnSeq := a.nextUserTurnCompletionSeq()
 	a.userTurnCompletionMu.Lock()
 	defer a.userTurnCompletionMu.Unlock()
+	a.userTurnMu.Lock()
+	staleSpeechAnchor := info.staleSpeechAnchor
+	if !info.staleSpeechAnchorSet {
+		staleSpeechAnchor = a.staleSpeechAnchor
+		a.staleSpeechAnchor = false
+	}
+	a.userTurnMu.Unlock()
+	turnMetrics := func(hookDelay float64) map[string]any {
+		metrics := metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+		if mode := a.turnDetectionMode(); mode != "" {
+			metrics["eou_metadata"] = map[string]any{
+				modelNameMetricKey:     "unknown",
+				modelProviderMetricKey: string(mode),
+			}
+		}
+		if staleSpeechAnchor {
+			metrics["stale_speech_anchor"] = true
+		}
+		return metrics
+	}
 	if info.StoppedSpeakingAt == nil {
 		a.userTurnMu.Lock()
 		if !a.userSpeechStoppedAt.IsZero() {
@@ -3541,7 +3575,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	if info.SkipReply {
 		a.cancelPreemptiveGeneration()
 		a.resetPreemptiveGenerationCount()
-		newMsg.Metrics = metricsReportFromEndOfTurn(info, 0, a.Session.STT)
+		newMsg.Metrics = turnMetrics(0)
 		a.commitUserMessage(newMsg)
 		return nil, nil
 	}
@@ -3566,7 +3600,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.cancelPreemptiveGeneration()
 		a.Session.Logger().Warnw("skipping on_user_turn_completed, speech scheduling is paused", nil, "userInput", info.NewTranscript)
 		if a.Session != nil && a.Session.isClosing() {
-			newMsg.Metrics = metricsReportFromEndOfTurn(info, 0, a.Session.STT)
+			newMsg.Metrics = turnMetrics(0)
 			a.commitUserMessage(newMsg)
 		} else if a.Session != nil && a.Session.Options.RecordUncommittedTranscript {
 			a.recordTranscriptOnlyUserMessage(info.NewTranscript, info.TranscriptConfidence)
@@ -3626,8 +3660,10 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.Session.Logger().Errorw("error occurred during on_user_turn_completed", err)
 		return nil, nil
 	}
-	hookDelay := time.Since(hookStart).Seconds()
-	newMsg.Metrics = metricsReportFromEndOfTurn(info, hookDelay, a.Session.STT)
+	hookDone := time.Now()
+	hookDelay := hookDone.Sub(hookStart).Seconds()
+	newMsg.Metrics = turnMetrics(hookDelay)
+	newMsg.Metrics["hook_done_at"] = timeToUnixSeconds(hookDone)
 	a.commitUserMessage(newMsg)
 	if info.ReplyAlreadyGenerated {
 		a.cancelPreemptiveGeneration()
@@ -4052,10 +4088,20 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
+func (a *AgentActivity) claimSpeechOnsetForDroppedFinal() {
+	speechSeq := a.speechEpoch()
+	a.userTurnMu.Lock()
+	if !a.pendingUserTranscriptPresent {
+		a.finalSpeechSeq = speechSeq
+	}
+	a.userTurnMu.Unlock()
+}
+
 func (a *AgentActivity) clearPendingUserTurn() {
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
 
+	a.staleSpeechAnchor = false
 	a.pendingUserTranscript = ""
 	a.pendingUserLanguage = ""
 	a.pendingTranscriptConfidence = 0
@@ -4471,6 +4517,8 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		if len(a.pendingSTTRequestIDs) > 0 {
 			info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
 		}
+		info.staleSpeechAnchor = a.staleSpeechAnchor
+		info.staleSpeechAnchorSet = true
 		a.userTurnMu.Unlock()
 		a.eouMu.Lock()
 		current := a.eouDone == done && ctx.Err() == nil

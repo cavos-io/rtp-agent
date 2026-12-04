@@ -5683,6 +5683,164 @@ func TestAgentActivityCompleteUserTurnEmitsEOUMetricsForGeneratedReply(t *testin
 	}
 }
 
+func TestAgentActivityFinalWithoutVADEpochFlagsStaleSpeechAnchor(t *testing.T) {
+	final := func(text string) *stt.SpeechEvent {
+		return &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: text, Confidence: 0.9}}}
+	}
+	for _, tc := range []struct {
+		name      string
+		vadSpeech bool
+		wantStale bool
+	}{
+		{"vad saw the speech", true, false},
+		{"vad missed the speech", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := NewAgent("test")
+			agent.TurnDetection = TurnDetectionModeVAD
+			session := NewAgentSession(agent, nil, AgentSessionOptions{})
+			activity := NewAgentActivity(agent, session)
+			agent.activity = activity
+			session.activity = activity
+
+			activity.falseInterruptionMu.Lock()
+			activity.userTurnSeq = 1
+			activity.falseInterruptionMu.Unlock()
+			activity.userTurnMu.Lock()
+			activity.finalSpeechSeq = 1
+			activity.userTurnMu.Unlock()
+			activity.userSpeechStartedAt = time.Now().Add(-3 * time.Second)
+			activity.userSpeechStoppedAt = time.Now().Add(-2 * time.Second)
+			if tc.vadSpeech {
+				activity.falseInterruptionMu.Lock()
+				activity.userTurnSeq = 2
+				activity.falseInterruptionMu.Unlock()
+			}
+
+			activity.OnFinalTranscript(final("halo"))
+			activity.userTurnMu.Lock()
+			got := activity.staleSpeechAnchor
+			activity.userTurnMu.Unlock()
+			if got != tc.wantStale {
+				t.Fatalf("staleSpeechAnchor = %v, want %v", got, tc.wantStale)
+			}
+		})
+	}
+}
+
+func lastUserMessageMetrics(t *testing.T, agent *Agent) map[string]any {
+	t.Helper()
+	for i := len(agent.ChatCtx.Items) - 1; i >= 0; i-- {
+		if msg, ok := agent.ChatCtx.Items[i].(*llm.ChatMessage); ok && msg.Role == llm.ChatRoleUser {
+			return msg.Metrics
+		}
+	}
+	t.Fatal("no committed user message")
+	return nil
+}
+
+func TestAgentActivityUserMessageCarriesEOUMetadata(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	if _, err := activity.completeUserTurn(context.Background(), EndOfTurnInfo{NewTranscript: "halo", TranscriptConfidence: 1, SkipReply: true}); err != nil {
+		t.Fatalf("completeUserTurn error = %v", err)
+	}
+	metadata, ok := lastUserMessageMetrics(t, agent)["eou_metadata"].(map[string]any)
+	if !ok || metadata[modelProviderMetricKey] != string(TurnDetectionModeManual) || metadata[modelNameMetricKey] != "unknown" {
+		t.Fatalf("eou_metadata = %#v, want provider %q model unknown", metadata, TurnDetectionModeManual)
+	}
+}
+
+func TestAgentActivitySkipReplyCommitKeepsStaleSpeechAnchor(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.userTurnMu.Lock()
+	activity.staleSpeechAnchor = true
+	activity.userTurnMu.Unlock()
+	if _, err := activity.completeUserTurn(context.Background(), EndOfTurnInfo{NewTranscript: "halo", TranscriptConfidence: 1, SkipReply: true}); err != nil {
+		t.Fatalf("completeUserTurn error = %v", err)
+	}
+	if got := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; got != true {
+		t.Fatalf("stale_speech_anchor = %#v, want true", got)
+	}
+}
+
+func TestAgentActivityEOUCommitKeepsStaleSpeechAnchor(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeSTT
+	agent.TurnDetector = thresholdTurnDetector{
+		probability: 0.9,
+		thresholds:  map[string]float64{"en-US": 0.5},
+	}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{
+		MinEndpointingDelay: 0.01,
+		MaxEndpointingDelay: 0.02,
+	})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.userTurnMu.Lock()
+	activity.staleSpeechAnchor = true
+	activity.userTurnMu.Unlock()
+	session.UpdateUserState(UserStateSpeaking)
+	session.UpdateUserState(UserStateListening)
+	activity.runEOUDetection(EndOfTurnInfo{
+		SkipReply:            true,
+		NewTranscript:        "halo",
+		TranscriptConfidence: 0.9,
+		Language:             "en-US",
+	})
+	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := activity.WaitForInactive(waitCtx); err != nil {
+		t.Fatalf("WaitForInactive error = %v", err)
+	}
+	if got := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; got != true {
+		t.Fatalf("stale_speech_anchor = %#v, want true on the EOU commit path", got)
+	}
+}
+
+func TestAgentActivityDiscardedStaleFinalDoesNotFlagNextInterimTurn(t *testing.T) {
+	agent := NewAgent("test")
+	agent.TurnDetection = TurnDetectionModeManual
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	activity := NewAgentActivity(agent, session)
+	agent.activity = activity
+	session.activity = activity
+	defer activity.Stop()
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "lama", Confidence: 0.9}}})
+	activity.userTurnMu.Lock()
+	stale := activity.staleSpeechAnchor
+	activity.userTurnMu.Unlock()
+	if !stale {
+		t.Fatal("staleSpeechAnchor = false after final without VAD epoch, want true")
+	}
+	activity.clearPendingUserTurn()
+
+	activity.OnInterimTranscript(&stt.SpeechEvent{Type: stt.SpeechEventInterimTranscript, Alternatives: []stt.SpeechData{{Text: "baru", Confidence: 0.9}}})
+	if _, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{SkipReply: true}); err != nil {
+		t.Fatalf("CommitUserTurn error = %v", err)
+	}
+	if got, present := lastUserMessageMetrics(t, agent)["stale_speech_anchor"]; present {
+		t.Fatalf("stale_speech_anchor = %#v, want absent", got)
+	}
+}
+
 func TestAgentActivityCompleteUserTurnAddsMetricsToGeneratedUserMessage(t *testing.T) {
 	agent := NewAgent("test")
 	agent.TurnDetection = TurnDetectionModeManual
@@ -5735,6 +5893,10 @@ func TestAgentActivityCompleteUserTurnAddsMetricsToGeneratedUserMessage(t *testi
 		hookDelay, ok := msg.Metrics["on_user_turn_completed_delay"].(float64)
 		if !ok || hookDelay < 0 {
 			t.Fatalf("user message on_user_turn_completed_delay = %#v, want non-negative float64", msg.Metrics["on_user_turn_completed_delay"])
+		}
+		hookDone, ok := msg.Metrics["hook_done_at"].(float64)
+		if !ok || hookDone <= 0 || hookDone > timeToUnixSeconds(time.Now()) {
+			t.Fatalf("user message hook_done_at = %#v, want absolute hook completion time", msg.Metrics["hook_done_at"])
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("completeUserTurn did not generate a reply")
