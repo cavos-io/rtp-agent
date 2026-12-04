@@ -468,6 +468,11 @@ func (va *PipelineAgent) closeInputTranscriptionStream() {
 		return
 	}
 
+	if va.session != nil {
+		if activity := va.session.currentActivity(); activity != nil {
+			activity.discardFlushedSegments(stream)
+		}
+	}
 	if err := stream.Close(); err != nil && !isSpeechStreamShutdownError(va.session, err) {
 		va.logSTTError("failed to close STT stream", err, sttObj, "stt_stream_close")
 		label := "stt"
@@ -639,7 +644,8 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			return
 		}
 
-		if ev.RequestID != "" {
+		isTranscript := ev.Type == stt.SpeechEventInterimTranscript || ev.Type == stt.SpeechEventFinalTranscript || ev.Type == stt.SpeechEventPreflightTranscript
+		if ev.RequestID != "" && !isTranscript {
 			va.mu.Lock()
 			session := va.session
 			va.mu.Unlock()
@@ -683,21 +689,25 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			}
 			continue
 		}
-		if ev.Type != stt.SpeechEventInterimTranscript && ev.Type != stt.SpeechEventPreflightTranscript && ev.Type != stt.SpeechEventFinalTranscript {
+		if !isTranscript {
 			continue
 		}
 		va.mu.Lock()
 		session := va.session
 		ctx := va.ctx
 		va.mu.Unlock()
+		va.applyAudioParticipantIDToSpeechEvent(ev)
 		activity := session.currentActivity()
 		if activity != nil {
+			if activity.handleFlushedSegment(stream, ev) {
+				continue
+			}
+			activity.noteSTTRequestID(ev.RequestID)
 			activity.recordSTTEvent(ev)
 		}
 		if len(ev.Alternatives) == 0 {
 			continue
 		}
-		va.applyAudioParticipantIDToSpeechEvent(ev)
 		alternative := ev.Alternatives[0]
 		if activity != nil {
 			if va.recovery != nil && !va.recovery.PrimaryEvidence(activity.speechEpoch()) {
@@ -2764,7 +2774,7 @@ func (va *PipelineAgent) manualFlushStream() stt.RecognizeStream {
 
 // Route control through the audio queue so a flush cannot overtake audio
 // accepted before it, including the frame that caused VAD end-of-speech.
-func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStream, claim func() bool) bool {
+func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStream, claim func() bool, failed func()) bool {
 	va.mu.Lock()
 	var stopped <-chan struct{}
 	if va.rootCtx != nil {
@@ -2782,8 +2792,13 @@ func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStrea
 		}
 		// The endpointing deadline does not wait for a provider acknowledgement.
 		delivered <- true
-		if err := stt.FlushTurnBoundary(provider, stream); err != nil && !isSpeechStreamShutdownError(va.session, err) {
-			va.session.Logger().Warnw("failed to flush STT at turn boundary", err)
+		if err := stt.FlushTurnBoundary(provider, stream); err != nil {
+			if failed != nil {
+				failed()
+			}
+			if !isSpeechStreamShutdownError(va.session, err) {
+				va.session.Logger().Warnw("failed to flush STT at turn boundary", err)
+			}
 		}
 	}}
 	select {
@@ -2827,6 +2842,11 @@ func (va *PipelineAgent) retireSTTStream(stream stt.RecognizeStream) bool {
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
 
+	if va.session != nil {
+		if activity := va.session.currentActivity(); activity != nil {
+			activity.discardFlushedSegments(stream)
+		}
+	}
 	_ = stream.Close()
 
 	return true

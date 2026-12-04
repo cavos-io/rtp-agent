@@ -214,6 +214,20 @@ func (r *turnDetectorRuntime) reset(a *AgentActivity, clear bool) {
 		}
 	}
 }
+
+// A late STT final owns the previous segment. Drop only the audio before
+// the resumed onset, leaving the detector ready for the new segment.
+func (r *turnDetectorRuntime) resetBeforeResumedSpeech(a *AgentActivity) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owner == a && r.speaking && r.stream != nil {
+		if err := r.stream.Reset(r.segmentStart); err != nil {
+			a.Session.Logger().Warnw("turn detector reset failed", err)
+			r.disableLocked()
+		}
+	}
+}
+
 func (r *turnDetectorRuntime) discardBackchannel(a *AgentActivity) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

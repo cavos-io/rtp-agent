@@ -45,6 +45,7 @@ type streamTurnCall struct {
 	fail  chan error
 }
 type fakeTurnStream struct {
+	timeout      time.Duration
 	pushErr      error
 	mu           sync.Mutex
 	frames       []byte
@@ -103,11 +104,16 @@ func (s *fakeTurnStream) DiscardAudio(start, end time.Duration) error {
 }
 func (*fakeTurnStream) SupportsLanguage(l string) bool           { return l != "unsupported" }
 func (*fakeTurnStream) UnlikelyThreshold(string) (float64, bool) { return .5, true }
-func (*fakeTurnStream) PredictionTimeout() time.Duration         { return 20 * time.Millisecond }
-func (*fakeTurnStream) Model() string                            { return "fake" }
-func (*fakeTurnStream) Provider() string                         { return "test" }
-func (s *fakeTurnStream) EndInput() error                        { s.mu.Lock(); defer s.mu.Unlock(); s.ends++; return nil }
-func (s *fakeTurnStream) Close() error                           { s.mu.Lock(); defer s.mu.Unlock(); s.closes++; return nil }
+func (s *fakeTurnStream) PredictionTimeout() time.Duration {
+	if s.timeout > 0 {
+		return s.timeout
+	}
+	return 20 * time.Millisecond
+}
+func (*fakeTurnStream) Model() string     { return "fake" }
+func (*fakeTurnStream) Provider() string  { return "test" }
+func (s *fakeTurnStream) EndInput() error { s.mu.Lock(); defer s.mu.Unlock(); s.ends++; return nil }
+func (s *fakeTurnStream) Close() error    { s.mu.Lock(); defer s.mu.Unlock(); s.closes++; return nil }
 
 type fakeStreamDetector struct{ streams []*fakeTurnStream }
 

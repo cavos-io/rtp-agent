@@ -174,6 +174,13 @@ func (a *AgentActivity) beginEOUTrace(ctx context.Context, info EndOfTurnInfo, s
 			return nil
 		}
 	}
+	a.userTurnMu.Lock()
+	if a.pendingReplayedFinal && len(a.pendingSTTEvents) > 0 {
+		if first := unixSecondsToTime(a.pendingSTTEvents[0].ReceivedAt); first.Before(anchor) {
+			anchor = first
+		}
+	}
+	a.userTurnMu.Unlock()
 	user, userStarted := a.Session.ensureUserTurnSpanAt(ctx, anchor)
 	if started.Before(userStarted) {
 		started = userStarted

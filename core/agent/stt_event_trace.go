@@ -18,15 +18,20 @@ type sttTraceEvent struct {
 
 // Called at transcript ingress, before filtering, buffering, or replay.
 func (a *AgentActivity) recordSTTEvent(ev *stt.SpeechEvent) {
-	event := sttTraceEvent{ReceivedAt: timeToUnixSeconds(ev.ReceivedAt), Type: ev.Type}
-	if len(ev.Alternatives) > 0 {
-		event.TranscriptLength = utf8.RuneCountInString(ev.Alternatives[0].Text)
-	}
+	event := traceSpeechEvent(ev)
 	a.userTurnMu.Lock()
 	if !a.sttTraceClosed {
 		a.pendingSTTEvents = append(a.pendingSTTEvents, event)
 	}
 	a.userTurnMu.Unlock()
+}
+
+func traceSpeechEvent(ev *stt.SpeechEvent) sttTraceEvent {
+	event := sttTraceEvent{ReceivedAt: timeToUnixSeconds(ev.ReceivedAt), Type: ev.Type}
+	if len(ev.Alternatives) > 0 {
+		event.TranscriptLength = utf8.RuneCountInString(ev.Alternatives[0].Text)
+	}
+	return event
 }
 
 func (a *AgentActivity) closeSTTEventTrace() []sttTraceEvent {

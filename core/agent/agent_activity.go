@@ -90,6 +90,7 @@ type ttsErrorCollector interface {
 type EndOfTurnInfo struct {
 	eouSource              string
 	eouTrace               *eouTraceAttempt
+	detachedSpan           trace.Span
 	detectorCommitted      bool
 	SkipReply              bool
 	ReplyAlreadyGenerated  bool
@@ -177,6 +178,7 @@ type AgentActivity struct {
 	pendingTranscriptConfidenceSum   float64
 	pendingTranscriptConfidenceCount int
 	pendingUserTranscriptPresent     bool
+	pendingReplayedFinal             bool
 	lastFinalTranscriptTime          time.Time
 	finalTranscriptSeq               uint64
 	lastUserLanguage                 string
@@ -186,6 +188,8 @@ type AgentActivity struct {
 	pendingTranscriptionDelaySet     bool
 	pendingSTTRequestIDs             []string
 	pendingSTTEvents                 []sttTraceEvent
+	flushedSegment                   *flushedSpeechSegment
+	flushedSegments                  []*flushedSpeechSegment
 	sttTraceClosed                   bool
 	realtimeUserTurnMetrics          map[string]map[string]any
 	syntheticEOU                     bool
@@ -447,6 +451,7 @@ func (a *AgentActivity) stopWithContext(ctx context.Context) {
 func (a *AgentActivity) stopActivity(ctx context.Context) {
 	a.turnTelemetry.finishCurrent("dropped", time.Time{})
 	a.Session.turnStream.deactivate(a)
+	a.discardFlushedSegments(nil)
 	a.finishIncompleteSTTTurn(a.closeSTTEventTrace())
 	func() {
 		_, span := telemetry.StartSpan(ctx, "on_exit", trace.WithAttributes(
@@ -1897,6 +1902,12 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 	// The user speaking again is the last chance to act on speech parked by
 	// holdSTTEventWhileAgentSpeaking. Drain — decide, then reset — before the new turn
 	// overwrites userSpeechStartedAt, or a replayed transcript gets the new turn's timestamp.
+	startedAt := time.Now()
+	if sttStartedAt != nil {
+		startedAt = unixSecondsToTime(*sttStartedAt)
+	} else if ev != nil {
+		startedAt = vadSpeechStartedAt(ev)
+	}
 	if !a.adaptiveInterruptionActive() {
 		a.drainHeldUserTranscriptWindow()
 	}
@@ -1922,20 +1933,15 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 		a.userTurnSeq++
 		a.sttFlushRequested.Store(false)
 		a.falseInterruptionMu.Unlock()
-		var startedAt time.Time
-		if sttStartedAt != nil {
-			startedAt = unixSecondsToTime(*sttStartedAt)
-		} else if ev != nil {
-			startedAt = vadSpeechStartedAt(ev)
-		} else {
-			startedAt = time.Now()
-		}
-		a.turnTelemetry.finishCurrent("user_resumed", startedAt)
+		vadTurn := ev != nil && a.vadBasedTurnDetection()
+		a.eouMu.Lock()
 		if a.Session != nil {
 			a.Session.mu.Lock()
 		}
 		a.userTurnMu.Lock()
 		a.finishResolvedEmptyUserTurn(startedAt)
+		completed := a.takeCompletedSegmentLocked(startedAt, vadTurn)
+		split := completed != nil || a.detachFlushedSegmentLocked(startedAt)
 		a.userSpeechStartedAt = startedAt
 		if a.userTurnStartedAt.IsZero() {
 			a.userTurnStartedAt = startedAt
@@ -1943,6 +1949,19 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 		a.userTurnMu.Unlock()
 		if a.Session != nil {
 			a.Session.mu.Unlock()
+		}
+		if completed != nil && a.eouCancel != nil {
+			a.eouCancel()
+		}
+		a.eouMu.Unlock()
+		if completed != nil {
+			a.turnTelemetry.finishCurrent("committed", time.Time{})
+			a.completeDetachedTurn(completed)
+		} else {
+			a.turnTelemetry.finishCurrent("user_resumed", startedAt)
+		}
+		if split {
+			a.Session.turnStream.resetBeforeResumedSpeech(a)
 		}
 	}
 	a.userTurnMu.Lock()
@@ -2373,6 +2392,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	a.pendingTranscriptConfidenceCount = confidenceCount
 	a.pendingTranscriptConfidence = confidenceSum / float64(confidenceCount)
 	a.pendingUserTranscriptPresent = true
+	a.pendingReplayedFinal = replay
 	a.lastFinalTranscriptTime = finalTranscriptAt
 	a.finalTranscriptSeq++
 	a.pendingStartedSpeakingAt = startedSpeakingAt
@@ -3182,6 +3202,7 @@ func (a *AgentActivity) ClearUserTurn() {
 	a.Session.turnStream.reset(a, true)
 	a.cancelPendingEOUDetection()
 
+	a.discardFlushedSegments(nil)
 	a.finishIncompleteSTTTurn(a.clearPendingUserTurn())
 
 	if a.Session != nil {
@@ -3315,7 +3336,7 @@ func (a *AgentActivity) CommitUserTurn(ctx context.Context, opts CommitUserTurnO
 			flushed := pipeline.flushSTT(flushCtx, stream, func() bool {
 				a.sttFlushRequested.Store(true)
 				return true
-			})
+			}, nil)
 			cancel()
 			needNewFinal = needNewFinal || flushed
 		}
@@ -3399,12 +3420,14 @@ collect:
 		started := timeToUnixSeconds(startedAt)
 		startedSpeakingAt = &started
 	}
+	a.flushedSegment = nil
 	a.pendingUserTranscript = ""
 	a.pendingUserLanguage = ""
 	a.pendingTranscriptConfidence = 0
 	a.pendingTranscriptConfidenceSum = 0
 	a.pendingTranscriptConfidenceCount = 0
 	a.pendingUserTranscriptPresent = false
+	a.pendingReplayedFinal = false
 	a.lastFinalTranscriptTime = time.Time{}
 	a.pendingStartedSpeakingAt = nil
 	a.pendingStoppedSpeakingAt = nil
@@ -3502,7 +3525,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		info.eouTrace = a.beginEOUTrace(ctx, info, "manual")
 		a.turnTelemetry.finish(info.eouTrace, "committed", time.Time{})
 	}
-	if info.StoppedSpeakingAt == nil {
+	if info.StoppedSpeakingAt == nil && info.detachedSpan == nil {
 		a.userTurnMu.Lock()
 		if !a.userSpeechStoppedAt.IsZero() {
 			stopped := timeToUnixSeconds(a.userSpeechStoppedAt)
@@ -3519,7 +3542,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		info.EndOfTurnDelaySet = validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt)
 	}
 
-	if len(info.sttRequestIDs) == 0 {
+	if len(info.sttRequestIDs) == 0 && info.detachedSpan == nil {
 		a.userTurnMu.Lock()
 		info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
 		a.pendingSTTRequestIDs = nil
@@ -3528,7 +3551,10 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	hookParentCtx := ctx
 	if a.Session != nil {
 		var userTurnSpan trace.Span
-		if info.eouTrace != nil {
+		if info.detachedSpan != nil {
+			userTurnSpan = info.detachedSpan
+			defer userTurnSpan.End()
+		} else if info.eouTrace != nil {
 			userTurnSpan = info.eouTrace.wait.user
 		} else {
 			userTurnSpan = a.Session.ensureUserTurnSpan(ctx)
@@ -3557,7 +3583,9 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		}
 		stampSTTEvents(userTurnSpan, info.sttEvents)
 		userTurnSpan.SetAttributes(attrs...)
-		defer a.Session.finishUserTurnSpan(userTurnSpan)
+		if info.detachedSpan == nil {
+			defer a.Session.finishUserTurnSpan(userTurnSpan)
+		}
 	}
 
 	if rejectsZeroConfidenceTranscript(info.NewTranscript, info.TranscriptConfidence) {
@@ -4095,13 +4123,18 @@ func (a *AgentActivity) clearPendingUserTurn() []sttTraceEvent {
 	a.sttFlushRequested.Store(false)
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
+	return a.clearPendingUserTurnLocked()
+}
 
+func (a *AgentActivity) clearPendingUserTurnLocked() []sttTraceEvent {
+	a.flushedSegment = nil
 	a.pendingUserTranscript = ""
 	a.pendingUserLanguage = ""
 	a.pendingTranscriptConfidence = 0
 	a.pendingTranscriptConfidenceSum = 0
 	a.pendingTranscriptConfidenceCount = 0
 	a.pendingUserTranscriptPresent = false
+	a.pendingReplayedFinal = false
 	a.lastFinalTranscriptTime = time.Time{}
 	a.pendingStartedSpeakingAt = nil
 	a.pendingStoppedSpeakingAt = nil
@@ -4494,11 +4527,27 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			if negative && !waitEndpointing(ctx, maxDelay/2-time.Since(anchor).Seconds()) {
 				return
 			}
+			segment := &flushedSpeechSegment{stream: flushStream}
+			segment.info.endpointingNotBefore = anchor.Add(time.Duration(endpointingDelay * float64(time.Second)))
+			if info.endpointingNotBefore.After(segment.info.endpointingNotBefore) {
+				segment.info.endpointingNotBefore = info.endpointingNotBefore
+			}
 			pipeline.flushSTT(ctx, flushStream, func() bool {
 				a.falseInterruptionMu.Lock()
 				defer a.falseInterruptionMu.Unlock()
-				return a.userTurnSeq == turnSeq && ctx.Err() == nil && a.sttFlushRequested.CompareAndSwap(false, true)
-			})
+				if a.userTurnSeq != turnSeq || ctx.Err() != nil || !a.sttFlushRequested.CompareAndSwap(false, true) {
+					return false
+				}
+				if info.eouSource == "vad" && !info.FromInterimFallback && info.NewTranscript == "" && validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt) {
+					segment.info.StartedSpeakingAt, segment.info.StoppedSpeakingAt = info.StartedSpeakingAt, info.StoppedSpeakingAt
+					a.userTurnMu.Lock()
+					if !a.pendingUserTranscriptPresent && !a.sttTraceClosed {
+						a.flushedSegment = segment
+					}
+					a.userTurnMu.Unlock()
+				}
+				return true
+			}, func() { a.discardFlushedSegment(segment) })
 		}
 		endpointingDelay -= time.Since(anchor).Seconds()
 		if !info.endpointingNotBefore.IsZero() {
@@ -4549,19 +4598,21 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		a.userTurnMu.Unlock()
 		a.eouMu.Lock()
 		current := a.eouDone == done && ctx.Err() == nil
-		a.eouMu.Unlock()
 		if !current {
+			a.eouMu.Unlock()
 			return
 		}
 		claimTurn := func() { info.sttEvents = a.clearPendingUserTurn() }
 		if stream != nil {
 			if !a.Session.turnStream.claim(a, generation, ctx, claimTurn) {
+				a.eouMu.Unlock()
 				return
 			}
 			info.detectorCommitted = true
 		} else {
 			claimTurn()
 		}
+		a.eouMu.Unlock()
 		if _, err := a.completeUserTurn(a.ctx, info); err != nil {
 			a.Session.Logger().Errorw("user turn completion failed", err)
 			return

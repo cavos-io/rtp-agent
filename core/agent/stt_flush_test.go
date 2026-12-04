@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"sync/atomic"
@@ -15,13 +16,15 @@ import (
 	"github.com/cavos-io/rtp-agent/core/llm"
 	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/core/vad"
+	"github.com/cavos-io/rtp-agent/library/telemetry"
 )
 
 type flushTestStream struct {
 	fakePipelineRecognizeStream
-	count   atomic.Int32
-	onFlush func()
-	results chan *stt.SpeechEvent
+	count    atomic.Int32
+	onFlush  func()
+	flushErr error
+	results  chan *stt.SpeechEvent
 }
 
 func (s *flushTestStream) Next() (*stt.SpeechEvent, error) {
@@ -39,7 +42,7 @@ func (s *flushTestStream) Flush() error {
 	if s.onFlush != nil {
 		s.onFlush()
 	}
-	return nil
+	return s.flushErr
 }
 
 type flushTestSTT struct {
@@ -103,7 +106,7 @@ func TestManualFlushSkipsReplacedStream(t *testing.T) {
 	old, next := &flushTestStream{}, &flushTestStream{}
 	p.sttStream = old
 	done := make(chan bool, 1)
-	go func() { done <- p.flushSTT(context.Background(), old, func() bool { return true }) }()
+	go func() { done <- p.flushSTT(context.Background(), old, func() bool { return true }, nil) }()
 	input := <-p.audioInCh
 	p.sttStream = next
 	input.flush()
@@ -242,6 +245,248 @@ func TestManualModeStopDrainsWithoutFlushingSTT(t *testing.T) {
 		}
 		if stream.count.Load() != 0 || len(turns) != 1 {
 			t.Fatalf("stop: flushes=%d turns=%d", stream.count.Load(), len(turns))
+		}
+	})
+}
+
+// Callback offsets and backdated speech anchors from AJ_JsZyYeAWBU9C,
+// relative to 18:21:24 WIB. The first final arrives after the next VAD start.
+func TestFlushedVADSegmentReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := turnSpanRecorder(t)
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		a.Agent.MinEndpointingDelay, a.Agent.MaxEndpointingDelay = .25, 2.5
+		detector := &fakeStreamDetector{}
+		a.Agent.TurnDetector = detector
+		rt := &a.Session.turnStream
+		if err := rt.configure(a.ctx, detector); err != nil {
+			t.Fatal(err)
+		}
+		detector.streams[0].timeout = time.Second
+		rt.activate(a)
+		base := time.Now()
+		at := func(us int) {
+			t.Helper()
+			d := base.Add(time.Duration(us) * time.Microsecond).Sub(time.Now())
+			if d < 0 {
+				t.Fatal("replay advanced past event", us)
+			}
+			time.Sleep(d)
+			synctest.Wait()
+		}
+		start := func(callback, anchor int) {
+			at(callback)
+			a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, Timestamp: float64(callback) / 1e6, SpeechDuration: float64(callback-anchor) / 1e6})
+		}
+		end := func(callback, anchor, prediction int, probability float64) {
+			at(callback)
+			a.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, RawAccumulatedSilence: .25})
+			call := <-detector.streams[0].calls
+			a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, Timestamp: float64(callback) / 1e6, SilenceDuration: float64(callback-anchor) / 1e6})
+			at(prediction)
+			call.reply <- AudioTurnResult{Probability: probability, IsComplete: probability > .5}
+			synctest.Wait()
+		}
+		transcript := func(us int, kind stt.SpeechEventType, text string) {
+			at(us)
+			stream.results <- &stt.SpeechEvent{Type: kind, ReceivedAt: time.Now(), Alternatives: []stt.SpeechData{{Text: text, Language: "id-ID", Confidence: 1}}}
+			if kind == stt.SpeechEventFinalTranscript {
+				stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventEndOfSpeech}
+			}
+			synctest.Wait()
+		}
+		const second = "Ada yang bisa saya bantu hari ini?"
+		start(154000, 26416)
+		transcript(646964, stt.SpeechEventInterimTranscript, "Halo")
+		end(733000, 478006, 797732, .5588073134422302)
+		start(993000, 865180)
+		transcript(1033001, stt.SpeechEventFinalTranscript, "Halo.")
+		transcript(1612739, stt.SpeechEventInterimTranscript, "Ada yang")
+		transcript(2147071, stt.SpeechEventInterimTranscript, "Ada yang bisa saya")
+		end(2553000, 2297823, 2611069, .9808988571166992)
+		transcript(2611796, stt.SpeechEventInterimTranscript, "Ada yang bisa saya bantu hari")
+		transcript(2967781, stt.SpeechEventFinalTranscript, second)
+		at(3400000)
+		if stream.count.Load() != 2 || len(turns) != 2 {
+			t.Fatalf("flushes=%d commits=%d", stream.count.Load(), len(turns))
+		}
+		for _, want := range []struct {
+			text               string
+			start, stop, final int
+			events             []int
+		}{{"Halo.", 26416, 478006, 1033001, []int{646964, 1033001}}, {second, 865180, 2297823, 2967781, []int{1612739, 2147071, 2611796, 2967781}}} {
+			msg := <-turns
+			if msg.TextContent() != want.text {
+				t.Fatalf("commit %q, want %q", msg.TextContent(), want.text)
+			}
+			for k, offset := range map[string]int{"started_speaking_at": want.start, "stopped_speaking_at": want.stop} {
+				stamp, ok := msg.Metrics[k].(float64)
+				expected := timeToUnixSeconds(base.Add(time.Duration(offset) * time.Microsecond))
+				if !ok || math.Abs(stamp-expected) > 1e-6 {
+					t.Errorf("%q %s=%v, want %v", want.text, k, msg.Metrics[k], expected)
+				}
+			}
+			found := false
+			for _, span := range recorder.Ended() {
+				attrs := spanAttributeValues(span.Attributes())
+				if span.Name() != "user_turn" || attrs[telemetry.AttrUserTranscript].AsString() != want.text {
+					continue
+				}
+				found = true
+				for k, us := range map[string]int{telemetry.AttrTranscriptionDelay: want.final - want.stop, telemetry.AttrEndOfTurnDelay: want.final - want.stop} {
+					v, ok := attrs[k]
+					if !ok || math.Abs(v.AsFloat64()-float64(us)/1e6) > 1e-6 {
+						t.Errorf("%q %s=%v, want %d us", want.text, k, v.AsInterface(), us)
+					}
+				}
+				var events []sttTraceEvent
+				if err := json.Unmarshal([]byte(attrs[telemetry.AttrSTTEvents].AsString()), &events); err != nil || len(events) != len(want.events) {
+					t.Fatalf("%q STT events %v", want.text, events)
+				}
+				for i, event := range events {
+					expected := timeToUnixSeconds(base.Add(time.Duration(want.events[i]) * time.Microsecond))
+					kind := stt.SpeechEventInterimTranscript
+					if i == len(events)-1 {
+						kind = stt.SpeechEventFinalTranscript
+					}
+					if event.Type != kind || math.Abs(event.ReceivedAt-expected) > 1e-6 {
+						t.Errorf("%q STT event %d = %+v, want %s at %v", want.text, i, event, kind, expected)
+					}
+				}
+				if span.StartTime().Sub(base).Round(time.Microsecond) != time.Duration(want.start)*time.Microsecond || span.EndTime().Sub(base).Round(time.Microsecond) != time.Duration(want.final)*time.Microsecond {
+					t.Errorf("%q span %v..%v", want.text, span.StartTime().Sub(base), span.EndTime().Sub(base))
+				}
+				children := 0
+				for _, child := range recorder.Ended() {
+					if child.Name() == "user_speaking" && child.Parent().SpanID() == span.SpanContext().SpanID() {
+						children++
+						if child.StartTime().Sub(base).Round(time.Microsecond) != time.Duration(want.start)*time.Microsecond || child.EndTime().Sub(base).Round(time.Microsecond) != time.Duration(want.stop)*time.Microsecond {
+							t.Errorf("%q wrong speaking interval", want.text)
+						}
+					}
+				}
+				if children != 1 {
+					t.Errorf("%q has %d speaking spans", want.text, children)
+				}
+			}
+			if !found {
+				t.Errorf("missing turn %q", want.text)
+			}
+		}
+	})
+}
+
+func TestFailedVADFlushKeepsResumedTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		stream.flushErr = io.ErrUnexpectedEOF
+		start := &vad.VADEvent{Type: vad.VADEventStartOfSpeech}
+		stop := &vad.VADEvent{Type: vad.VADEventEndOfSpeech}
+		a.OnStartOfSpeech(start)
+		a.OnEndOfSpeech(stop)
+		synctest.Wait()
+		if stream.count.Load() != 1 {
+			t.Fatal("missing flush attempt")
+		}
+		a.OnStartOfSpeech(start)
+		stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "still speaking", Confidence: 1}}}
+		synctest.Wait()
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 0 {
+			t.Fatal("failed flush claimed a final during resumed speech")
+		}
+		a.OnEndOfSpeech(stop)
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 1 {
+			t.Fatalf("got %d commits", len(turns))
+		}
+	})
+}
+
+// AJ_4rDwHGfqPAVn: "Adik" was received during playout and released at
+// the next VAD start, over a second after its final had arrived.
+func TestHeldFinalPrecedesNextVADTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := turnSpanRecorder(t)
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		a.Session.UpdateAgentState(AgentStateSpeaking)
+		a.userTurnMu.Lock()
+		a.holdSTTWhileAgentSpeaking = true
+		a.userTurnMu.Unlock()
+		base := time.Now()
+		send := func(kind stt.SpeechEventType, text string) {
+			stream.results <- &stt.SpeechEvent{Type: kind, ReceivedAt: time.Now(), Alternatives: []stt.SpeechData{{Text: text, Confidence: 1}}}
+			synctest.Wait()
+		}
+		send(stt.SpeechEventInterimTranscript, "Adik")
+		time.Sleep(1157 * time.Millisecond)
+		send(stt.SpeechEventFinalTranscript, "Adik")
+		time.Sleep(1230 * time.Millisecond)
+		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: .128})
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 1 {
+			t.Fatalf("held final still pending after next onset: commits=%d", len(turns))
+		}
+		first := <-turns
+		if first.TextContent() != "Adik" || first.Metrics["transcription_delay"] != nil || first.Metrics["stopped_speaking_at"] != nil {
+			t.Fatalf("held turn: %q %+v", first.TextContent(), first.Metrics)
+		}
+		a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+		time.Sleep(500 * time.Millisecond)
+		send(stt.SpeechEventFinalTranscript, "Halo.")
+		if len(turns) != 1 {
+			t.Fatalf("new turn commits=%d", len(turns))
+		}
+		second := <-turns
+		if second.TextContent() != "Halo." || math.Abs(second.Metrics["transcription_delay"].(float64)-.5) > 1e-6 {
+			t.Fatalf("new turn: %q %+v", second.TextContent(), second.Metrics)
+		}
+		for _, span := range recorder.Ended() {
+			attrs := spanAttributeValues(span.Attributes())
+			if span.Name() == "user_turn" && attrs[telemetry.AttrUserTranscript].AsString() == "Adik" {
+				if span.StartTime().After(base.Add(time.Microsecond)) {
+					t.Fatalf("held span starts after its first interim: %v", span.StartTime().Sub(base))
+				}
+				if _, ok := attrs[telemetry.AttrTranscriptionDelay]; ok {
+					t.Fatal("held turn borrowed VAD timing")
+				}
+				return
+			}
+		}
+		t.Fatal("missing held user_turn")
+	})
+}
+
+// A final may arrive after the acoustic onset but before its delayed VAD
+// callback. The previous flush identifies the segment despite that overlap.
+func TestFlushedFinalBeforeResumedVADCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		a.Agent.MinEndpointingDelay = 0.75
+		base := time.Now()
+		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+		time.Sleep(650 * time.Millisecond)
+		a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, SilenceDuration: .256})
+		synctest.Wait()
+		if stream.count.Load() != 1 {
+			t.Fatal("missing VAD flush")
+		}
+		time.Sleep(312 * time.Millisecond)
+		stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "Halo.", Confidence: 1}}}
+		synctest.Wait()
+		time.Sleep(28 * time.Millisecond)
+		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: .128})
+		time.Sleep(800 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 1 {
+			t.Fatalf("commits during resumed speech=%d", len(turns))
+		}
+		msg := <-turns
+		if msg.TextContent() != "Halo." || math.Abs(msg.Metrics["transcription_delay"].(float64)-.568) > 1e-6 || math.Abs(msg.Metrics["stopped_speaking_at"].(float64)-timeToUnixSeconds(base.Add(394*time.Millisecond))) > 1e-6 {
+			t.Fatalf("previous turn = %q, metrics=%v", msg.TextContent(), msg.Metrics)
 		}
 	})
 }
