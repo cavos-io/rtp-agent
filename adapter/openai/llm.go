@@ -2626,7 +2626,7 @@ type openaiStream struct {
 	pending       []*llm.ChatChunk
 	toolCalls     map[int]*openAIStreamToolCallState
 	toolCallOrder []int
-	thinking      bool
+	thinking      llm.ThinkingTokenFilter
 	emitted       bool
 }
 
@@ -2746,16 +2746,16 @@ func (s *openaiStream) chunkFromOpenAIStreamChoice(id string, choice openAIStrea
 	if isOpenAIStreamToolCallFinish(choice) && s.hasOpenAIStreamToolCalls() {
 		return s.finishOpenAIStreamToolCalls(id, choice)
 	}
-	if isEmptyOpenAIStreamChoiceDelta(choice) {
+	if choice.FinishReason == "" && isEmptyOpenAIStreamChoiceDelta(choice) {
 		return nil
 	}
 	if len(choice.Delta.ToolCalls) > 0 && choice.Delta.Content == "" {
 		return nil
 	}
 	content := choice.Delta.Content
-	if content != "" {
+	if content != "" || choice.FinishReason != "" {
 		var ok bool
-		content, ok = llm.StripThinkingTokens(content, &s.thinking)
+		content, ok = s.thinking.Filter(content, choice.FinishReason != "")
 		if !ok {
 			return nil
 		}

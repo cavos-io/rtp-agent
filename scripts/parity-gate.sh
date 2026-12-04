@@ -231,7 +231,8 @@ case "$MODE" in
     scripts/parity-validate.sh
     ;;
 esac
-scripts/check-test-integrity.sh
+mapfile -d '' -t staged_tests < <(git diff --cached --name-only --diff-filter=ACMRD -z -- '*_test.go')
+scripts/check-test-integrity.sh --cached "${staged_tests[@]}"
 if (( QUICK == 1 )); then
   echo "Quick gate: skipping scripts/check-deadcode.sh. Run scripts/parity-gate.sh before completion."
 else

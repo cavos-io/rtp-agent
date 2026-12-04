@@ -276,12 +276,13 @@ type FunctionCall struct {
 }
 
 type FunctionCallOutput struct {
-	ID        string
-	CallID    string
-	Name      string
-	Output    string
-	IsError   bool
-	CreatedAt time.Time
+	SuppressReply bool `json:",omitempty"`
+	ID            string
+	CallID        string
+	Name          string
+	Output        string
+	IsError       bool
+	CreatedAt     time.Time
 }
 
 type AgentHandoff struct {
@@ -379,6 +380,7 @@ func (c *ChatContext) Append(item ChatItem) {
 
 type CompletionUsage struct {
 	CompletionTokens    int
+	ReasoningTokens     int
 	PromptTokens        int
 	PromptCachedTokens  int
 	CacheCreationTokens int
@@ -391,6 +393,7 @@ func (u CompletionUsage) MarshalJSON() ([]byte, error) {
 	type payload struct {
 		CompletionTokens    int     `json:"completion_tokens"`
 		PromptTokens        int     `json:"prompt_tokens"`
+		ReasoningTokens     int     `json:"reasoning_tokens"`
 		PromptCachedTokens  int     `json:"prompt_cached_tokens"`
 		CacheCreationTokens int     `json:"cache_creation_tokens"`
 		CacheReadTokens     int     `json:"cache_read_tokens"`
@@ -405,6 +408,7 @@ func (u CompletionUsage) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(payload{
 		CompletionTokens:    u.CompletionTokens,
+		ReasoningTokens:     u.ReasoningTokens,
 		PromptTokens:        u.PromptTokens,
 		PromptCachedTokens:  u.PromptCachedTokens,
 		CacheCreationTokens: u.CacheCreationTokens,
@@ -418,6 +422,7 @@ func (u *CompletionUsage) UnmarshalJSON(data []byte) error {
 	type payload struct {
 		CompletionTokens    *int    `json:"completion_tokens"`
 		PromptTokens        *int    `json:"prompt_tokens"`
+		ReasoningTokens     int     `json:"reasoning_tokens"`
 		PromptCachedTokens  int     `json:"prompt_cached_tokens"`
 		CacheCreationTokens int     `json:"cache_creation_tokens"`
 		CacheReadTokens     int     `json:"cache_read_tokens"`
@@ -440,6 +445,7 @@ func (u *CompletionUsage) UnmarshalJSON(data []byte) error {
 	}
 
 	u.CompletionTokens = *decoded.CompletionTokens
+	u.ReasoningTokens = decoded.ReasoningTokens
 	u.PromptTokens = *decoded.PromptTokens
 	u.PromptCachedTokens = decoded.PromptCachedTokens
 	u.CacheCreationTokens = decoded.CacheCreationTokens
@@ -1010,32 +1016,38 @@ func cloneAnyMap(params map[string]any) map[string]any {
 // Realtime Models
 
 type RealtimeCapabilities struct {
-	MessageTruncation       bool
-	TurnDetection           bool
-	UserTranscription       bool
-	AutoToolReplyGeneration bool
-	AudioOutput             bool
-	ManualFunctionCalls     bool
-	MutableChatContext      bool
-	MutableInstructions     bool
-	MutableTools            bool
-	PerResponseToolChoice   bool
-	SupportsSay             bool
+	MessageTruncation         bool
+	TurnDetection             bool
+	UserTranscription         bool
+	AutoToolReplyGeneration   bool
+	AudioOutput               bool
+	ManualFunctionCalls       bool
+	MutableChatContext        bool
+	MutableInstructions       bool
+	MutableTools              bool
+	PerResponseToolChoice     bool
+	SupportsSay               bool
+	CanDisableTurnDetection   bool
+	EagerToolOutputs          bool
+	SupportsOverlappingSpeech bool
 }
 
 func (c RealtimeCapabilities) MarshalJSON() ([]byte, error) {
 	type realtimeCapabilitiesPayload struct {
-		MessageTruncation       bool `json:"message_truncation"`
-		TurnDetection           bool `json:"turn_detection"`
-		UserTranscription       bool `json:"user_transcription"`
-		AutoToolReplyGeneration bool `json:"auto_tool_reply_generation"`
-		AudioOutput             bool `json:"audio_output"`
-		ManualFunctionCalls     bool `json:"manual_function_calls"`
-		MutableChatContext      bool `json:"mutable_chat_context"`
-		MutableInstructions     bool `json:"mutable_instructions"`
-		MutableTools            bool `json:"mutable_tools"`
-		PerResponseToolChoice   bool `json:"per_response_tool_choice"`
-		SupportsSay             bool `json:"supports_say"`
+		MessageTruncation         bool `json:"message_truncation"`
+		TurnDetection             bool `json:"turn_detection"`
+		UserTranscription         bool `json:"user_transcription"`
+		AutoToolReplyGeneration   bool `json:"auto_tool_reply_generation"`
+		AudioOutput               bool `json:"audio_output"`
+		ManualFunctionCalls       bool `json:"manual_function_calls"`
+		MutableChatContext        bool `json:"mutable_chat_context"`
+		MutableInstructions       bool `json:"mutable_instructions"`
+		MutableTools              bool `json:"mutable_tools"`
+		PerResponseToolChoice     bool `json:"per_response_tool_choice"`
+		SupportsSay               bool `json:"supports_say"`
+		CanDisableTurnDetection   bool `json:"can_disable_turn_detection"`
+		EagerToolOutputs          bool `json:"eager_tool_outputs"`
+		SupportsOverlappingSpeech bool `json:"supports_overlapping_speech"`
 	}
 	return json.Marshal(realtimeCapabilitiesPayload(c))
 }
@@ -1060,33 +1072,39 @@ func (c *RealtimeCapabilities) UnmarshalJSON(data []byte) error {
 	}
 
 	var payload struct {
-		MessageTruncation       bool `json:"message_truncation"`
-		TurnDetection           bool `json:"turn_detection"`
-		UserTranscription       bool `json:"user_transcription"`
-		AutoToolReplyGeneration bool `json:"auto_tool_reply_generation"`
-		AudioOutput             bool `json:"audio_output"`
-		ManualFunctionCalls     bool `json:"manual_function_calls"`
-		MutableChatContext      bool `json:"mutable_chat_context"`
-		MutableInstructions     bool `json:"mutable_instructions"`
-		MutableTools            bool `json:"mutable_tools"`
-		PerResponseToolChoice   bool `json:"per_response_tool_choice"`
-		SupportsSay             bool `json:"supports_say"`
+		MessageTruncation         bool `json:"message_truncation"`
+		TurnDetection             bool `json:"turn_detection"`
+		UserTranscription         bool `json:"user_transcription"`
+		AutoToolReplyGeneration   bool `json:"auto_tool_reply_generation"`
+		AudioOutput               bool `json:"audio_output"`
+		ManualFunctionCalls       bool `json:"manual_function_calls"`
+		MutableChatContext        bool `json:"mutable_chat_context"`
+		MutableInstructions       bool `json:"mutable_instructions"`
+		MutableTools              bool `json:"mutable_tools"`
+		PerResponseToolChoice     bool `json:"per_response_tool_choice"`
+		SupportsSay               bool `json:"supports_say"`
+		CanDisableTurnDetection   bool `json:"can_disable_turn_detection"`
+		EagerToolOutputs          bool `json:"eager_tool_outputs"`
+		SupportsOverlappingSpeech bool `json:"supports_overlapping_speech"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return err
 	}
 	*c = RealtimeCapabilities{
-		MessageTruncation:       payload.MessageTruncation,
-		TurnDetection:           payload.TurnDetection,
-		UserTranscription:       payload.UserTranscription,
-		AutoToolReplyGeneration: payload.AutoToolReplyGeneration,
-		AudioOutput:             payload.AudioOutput,
-		ManualFunctionCalls:     payload.ManualFunctionCalls,
-		MutableChatContext:      payload.MutableChatContext,
-		MutableInstructions:     payload.MutableInstructions,
-		MutableTools:            payload.MutableTools,
-		PerResponseToolChoice:   payload.PerResponseToolChoice,
-		SupportsSay:             payload.SupportsSay,
+		MessageTruncation:         payload.MessageTruncation,
+		TurnDetection:             payload.TurnDetection,
+		UserTranscription:         payload.UserTranscription,
+		AutoToolReplyGeneration:   payload.AutoToolReplyGeneration,
+		AudioOutput:               payload.AudioOutput,
+		ManualFunctionCalls:       payload.ManualFunctionCalls,
+		MutableChatContext:        payload.MutableChatContext,
+		MutableInstructions:       payload.MutableInstructions,
+		MutableTools:              payload.MutableTools,
+		PerResponseToolChoice:     payload.PerResponseToolChoice,
+		SupportsSay:               payload.SupportsSay,
+		CanDisableTurnDetection:   payload.CanDisableTurnDetection,
+		EagerToolOutputs:          payload.EagerToolOutputs,
+		SupportsOverlappingSpeech: payload.SupportsOverlappingSpeech,
 	}
 	return nil
 }

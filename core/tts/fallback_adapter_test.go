@@ -53,11 +53,11 @@ func TestFallbackAdapterReportsModelProvider(t *testing.T) {
 	if got := adapter.Label(); got != "tts.FallbackAdapter" {
 		t.Fatalf("Label = %q, want adapter label", got)
 	}
-	if got := adapter.Model(); got != "FallbackAdapter" {
-		t.Fatalf("Model = %q, want FallbackAdapter", got)
+	if got := adapter.Model(); got != "unknown" {
+		t.Fatalf("Model = %q, want primary metadata default unknown", got)
 	}
-	if got := adapter.Provider(); got != "livekit" {
-		t.Fatalf("Provider = %q, want livekit", got)
+	if got := adapter.Provider(); got != "unknown" {
+		t.Fatalf("Provider = %q, want primary metadata default unknown", got)
 	}
 }
 
@@ -492,7 +492,7 @@ func TestFallbackAdapterEmitsChunkedMetricsAfterFinalAudio(t *testing.T) {
 		if got.AudioDuration <= 0 {
 			t.Fatalf("metrics AudioDuration = %f, want > 0", got.AudioDuration)
 		}
-		if got.Metadata == nil || got.Metadata.ModelName != "FallbackAdapter" || got.Metadata.ModelProvider != "livekit" {
+		if got.Metadata == nil || got.Metadata.ModelName != "unknown" || got.Metadata.ModelProvider != "unknown" {
 			t.Fatalf("metrics Metadata = %#v, want fallback metadata", got.Metadata)
 		}
 	default:
@@ -3137,9 +3137,7 @@ func TestFallbackSynthesizeStreamSkipsUnavailablePrimaryOnLaterRequests(t *testi
 		t.Fatalf("first audio data = %q, want fallback first", got)
 	}
 
-	waitForFallbackCondition(t, func() bool {
-		return primary.streamCalls >= 2
-	})
+	waitForTTSSynthesizeStreamCalls(t, primary, 2)
 	primaryCallsBeforeSecondRequest := primary.streamCalls
 
 	second, err := adapter.Stream(context.Background())
@@ -4058,8 +4056,10 @@ func TestFallbackSynthesizeStreamStartReportsAllFailedWhenProviderCannotStart(t 
 	if errors.Is(err, providerErr) {
 		t.Fatalf("Next error wraps raw provider error %v, want reference all-failed connection error", providerErr)
 	}
-	waitForTTSSynthesizeStreamCalls(t, primary, 2)
-	waitForTTSRecoveryState(t, adapter, 0, true, false)
+	waitForTTSRecoveryState(t, adapter, 0, false, false)
+	if calls := primary.streamCalls; calls != 1 {
+		t.Fatalf("provider start calls = %d, want 1 before any input was consumed", calls)
+	}
 }
 
 func TestFallbackSynthesizeStreamReportsDoneAfterEOF(t *testing.T) {

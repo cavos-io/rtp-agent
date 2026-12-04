@@ -21,6 +21,9 @@ Cases:
     case_name, type, source_ref, target_ref, go_package, go_test,
     python_runner, go_runner, input_json, contract, behavior, notes
 
+Environment:
+  PARITY_TAGGED_GO  Go executable or launcher for tagged test batches. Defaults to go.
+
 Case types:
   go-test        Runs one Go test as target-side regression evidence.
                  Multiple selected go-test cases in the same package are
@@ -247,7 +250,7 @@ run_go_test_manifest_case() {
   if ! (
     cd "$REPO_ROOT"
     if [[ -n "$tags" ]]; then
-      GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" go test -tags "$tags" "$go_package" -run "^$test_name$" -count=1 -v
+      GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" "${PARITY_TAGGED_GO:-go}" test -tags "$tags" "$go_package" -run "^$test_name$" -count=1 -v
     else
       GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" go test "$go_package" -run "^$test_name$" -count=1 -v
     fi
@@ -543,7 +546,7 @@ run_go_test_manifest_cases() {
   if ! (
     cd "$REPO_ROOT"
     if [[ -n "$tags" ]]; then
-      GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" go test -tags "$tags" "$go_package" -run "^($regex)$" -count=1 -v
+      GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" "${PARITY_TAGGED_GO:-go}" test -tags "$tags" "$go_package" -run "^($regex)$" -count=1 -v
     else
       GOCACHE="${GOCACHE:-$REPO_ROOT/.tmp/gocache}" go test "$go_package" -run "^($regex)$" -count=1 -v
     fi

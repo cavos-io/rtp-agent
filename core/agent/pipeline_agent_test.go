@@ -5305,7 +5305,7 @@ func TestPipelineAgentCancelFirstToolUpdateReplyKeepsSubsequentUpdateReply(t *te
 	}
 }
 
-func TestPipelineAgentStopResponseDoesNotAppendToolCallOrGenerateReply(t *testing.T) {
+func TestPipelineAgentStopResponseRecordsToolResultWithoutReply(t *testing.T) {
 	chatCtx := llm.NewChatContext()
 	l := &fakeGenerationLLM{
 		streams: []llm.LLMStream{
@@ -5339,16 +5339,16 @@ func TestPipelineAgentStopResponseDoesNotAppendToolCallOrGenerateReply(t *testin
 	if len(l.chatContexts) != 1 {
 		t.Fatalf("LLM chat contexts = %d, want only initial call after StopResponse", len(l.chatContexts))
 	}
-	if len(chatCtx.Items) != 0 {
-		t.Fatalf("chatCtx.Items = %#v, want no dangling function call after StopResponse", chatCtx.Items)
+	if len(chatCtx.Items) != 2 {
+		t.Fatalf("chatCtx.Items = %#v, want call and silent result after StopResponse", chatCtx.Items)
 	}
 	select {
 	case ev := <-session.FunctionToolsExecutedEvents():
 		if len(ev.FunctionCalls) != 1 || ev.FunctionCalls[0].CallID != "call_lookup" {
 			t.Fatalf("FunctionCalls = %#v, want call_lookup event", ev.FunctionCalls)
 		}
-		if len(ev.FunctionCallOutputs) != 1 || ev.FunctionCallOutputs[0] != nil {
-			t.Fatalf("FunctionCallOutputs = %#v, want nil output for StopResponse", ev.FunctionCallOutputs)
+		if len(ev.FunctionCallOutputs) != 1 || ev.FunctionCallOutputs[0] == nil || !ev.FunctionCallOutputs[0].SuppressReply {
+			t.Fatalf("FunctionCallOutputs = %#v, want silent output for StopResponse", ev.FunctionCallOutputs)
 		}
 		if ev.HasToolReply() {
 			t.Fatal("HasToolReply() = true, want false for StopResponse")

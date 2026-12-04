@@ -104,6 +104,8 @@ type EndOfTurnInfo struct {
 
 	endpointingNotBefore time.Time
 	sttRequestIDs        []string
+	sttEvents            []sttTraceEvent
+	manualCommit         bool
 }
 
 // AgentActivity handles the internal event loops, I/O processing, and
@@ -179,6 +181,8 @@ type AgentActivity struct {
 	pendingTranscriptionDelay        float64
 	pendingTranscriptionDelaySet     bool
 	pendingSTTRequestIDs             []string
+	pendingSTTEvents                 []sttTraceEvent
+	sttTraceClosed                   bool
 	realtimeUserTurnMetrics          map[string]map[string]any
 	syntheticEOU                     bool
 	syntheticEOUNotBefore            time.Time
@@ -433,6 +437,7 @@ func (a *AgentActivity) stopWithContext(ctx context.Context) {
 func (a *AgentActivity) stopActivity(ctx context.Context) {
 	a.turnTelemetry.finishCurrent("dropped", time.Time{})
 	a.Session.turnStream.deactivate(a)
+	a.finishIncompleteSTTTurn(a.closeSTTEventTrace())
 	func() {
 		_, span := telemetry.StartSpan(ctx, "on_exit", trace.WithAttributes(
 			attribute.String(telemetry.AttrAgentLabel, a.Agent.Label()),
@@ -2915,7 +2920,8 @@ func (a *AgentActivity) finishResolvedEmptyUserTurn(nextStartedAt time.Time) {
 	if nextStartedAt.Before(endedAt) {
 		endedAt = nextStartedAt
 	}
-	if a.Session.finishEmptyUserTurnSpanLocked(candidate.span, endedAt) {
+	if a.Session.finishEmptyUserTurnSpanLocked(candidate.span, endedAt, a.pendingSTTEvents) {
+		a.pendingSTTEvents = nil
 		a.userTurnStartedAt = time.Time{}
 	}
 }
@@ -3166,7 +3172,7 @@ func (a *AgentActivity) ClearUserTurn() {
 	a.Session.turnStream.reset(a, true)
 	a.cancelPendingEOUDetection()
 
-	a.clearPendingUserTurn()
+	a.finishIncompleteSTTTurn(a.clearPendingUserTurn())
 
 	if a.Session != nil {
 		a.Session.mu.Lock()
@@ -3404,18 +3410,13 @@ collect:
 	a.pendingPreflightTranscript = ""
 	a.pendingPreflightConfidence = 0
 	a.userTurnStartedAt = time.Time{}
+	if !present || transcript == "" || (!fallbackFinal && rejectsZeroConfidenceTranscript(transcript, confidence)) {
+		a.userTurnMu.Unlock()
+		return "", nil
+	}
+	events := a.pendingSTTEvents
+	a.pendingSTTEvents = nil
 	a.userTurnMu.Unlock()
-
-	if !present || transcript == "" {
-		return "", nil
-	}
-	if !fallbackFinal && rejectsZeroConfidenceTranscript(transcript, confidence) {
-		return "", nil
-	}
-
-	manualTrace := a.beginEOUTrace(ctx, EndOfTurnInfo{NewTranscript: transcript, StartedSpeakingAt: startedSpeakingAt, StoppedSpeakingAt: stoppedSpeakingAt}, "manual")
-	defer a.Session.finishUserTurnSpan(manualTrace.wait.user)
-	defer a.turnTelemetry.finish(manualTrace, "dropped", time.Time{})
 
 	if fallbackFinal && a.Session != nil {
 		a.Session.EmitUserInputTranscribed(UserInputTranscribedEvent{
@@ -3429,7 +3430,8 @@ collect:
 		a.manualTurnCommitted = true
 	}
 	if _, err := a.completeUserTurn(ctx, EndOfTurnInfo{
-		eouTrace:               manualTrace,
+		manualCommit:           true,
+		sttEvents:              events,
 		SkipReply:              opts.SkipReply,
 		ReplyAlreadyGenerated:  replyAlreadyGenerated,
 		GenerateReplyAfterHook: generateReplyAfterHook,
@@ -3486,6 +3488,10 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	turnSeq := a.nextUserTurnCompletionSeq()
 	a.userTurnCompletionMu.Lock()
 	defer a.userTurnCompletionMu.Unlock()
+	if info.manualCommit {
+		info.eouTrace = a.beginEOUTrace(ctx, info, "manual")
+		a.turnTelemetry.finish(info.eouTrace, "committed", time.Time{})
+	}
 	if info.StoppedSpeakingAt == nil {
 		a.userTurnMu.Lock()
 		if !a.userSpeechStoppedAt.IsZero() {
@@ -3539,6 +3545,7 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 				attribute.String(telemetry.AttrGenAIProviderName, stt.Provider(sttProvider)),
 			)
 		}
+		stampSTTEvents(userTurnSpan, info.sttEvents)
 		userTurnSpan.SetAttributes(attrs...)
 		defer a.Session.finishUserTurnSpan(userTurnSpan)
 	}
@@ -4074,7 +4081,7 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
-func (a *AgentActivity) clearPendingUserTurn() {
+func (a *AgentActivity) clearPendingUserTurn() []sttTraceEvent {
 	a.sttFlushRequested.Store(false)
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
@@ -4100,6 +4107,9 @@ func (a *AgentActivity) clearPendingUserTurn() {
 	a.pendingPreflightTranscript = ""
 	a.pendingPreflightConfidence = 0
 	a.userTurnStartedAt = time.Time{}
+	events := a.pendingSTTEvents
+	a.pendingSTTEvents = nil
+	return events
 }
 
 func (a *AgentActivity) notifyUserTurnUpdated() {
@@ -4496,7 +4506,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			if flushStream != nil {
 				return
 			}
-			a.clearPendingUserTurn()
+			a.finishIncompleteSTTTurn(a.clearPendingUserTurn())
 			return
 		}
 		a.queueMu.Lock()
@@ -4533,13 +4543,14 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		if !current {
 			return
 		}
+		claimTurn := func() { info.sttEvents = a.clearPendingUserTurn() }
 		if stream != nil {
-			if !a.Session.turnStream.claim(a, generation, ctx, a.clearPendingUserTurn) {
+			if !a.Session.turnStream.claim(a, generation, ctx, claimTurn) {
 				return
 			}
 			info.detectorCommitted = true
 		} else {
-			a.clearPendingUserTurn()
+			claimTurn()
 		}
 		if _, err := a.completeUserTurn(a.ctx, info); err != nil {
 			a.Session.Logger().Errorw("user turn completion failed", err)

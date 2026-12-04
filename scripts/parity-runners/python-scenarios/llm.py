@@ -266,6 +266,7 @@ def load_reference_llm_fallback():
             self._tools = tools or []
             self._conn_options = conn_options
             self._event_ch = EventChannel()
+            self._llm_request_span = None
 
         def __aiter__(self) -> Any:
             return self._iter_events()
@@ -308,6 +309,16 @@ def load_reference_llm_fallback():
     load_reference_exceptions()
 
     path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/fallback_adapter.py"
+    from contextvars import ContextVar
+    telemetry = types.ModuleType("livekit.agents.telemetry")
+    telemetry.gen_ai = types.SimpleNamespace(_llm_request_attributes=ContextVar("request_attrs", default=None))
+    trace_types_path = repo_root() / "refs/agents/livekit-agents/livekit/agents/telemetry/trace_types.py"
+    spec = importlib.util.spec_from_file_location("livekit.agents.telemetry.trace_types", trace_types_path)
+    telemetry.trace_types = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(telemetry.trace_types)
+    sys.modules[telemetry.__name__] = telemetry
+    chat_context_mod.MetricsMetadata = dict
+
     spec = importlib.util.spec_from_file_location("livekit.agents.llm.fallback_adapter", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load reference llm fallback_adapter.py from {path}")
@@ -331,6 +342,9 @@ def llm_fallback(input_data: Any) -> dict[str, Any]:
             self.delta = FakeDelta(content)
             self.usage = usage
 
+        def has_response(self) -> bool:
+            return bool(self.delta.content or self.delta.tool_calls)
+
     def chunk_kind(chunk: Any) -> str:
         if getattr(chunk, "usage", False):
             return "usage"
@@ -349,6 +363,8 @@ def llm_fallback(input_data: Any) -> dict[str, Any]:
             tools: list[Any] | None = None,
         ) -> None:
             self._events = events
+            self._iterator = self._iter_events()
+            self._llm_request_span = None
             self._chat_ctx = chat_ctx
             self._tools = tools or []
 
@@ -367,7 +383,10 @@ def llm_fallback(input_data: Any) -> dict[str, Any]:
             return None
 
         def __aiter__(self) -> Any:
-            return self._iter_events()
+            return self
+
+        async def __anext__(self) -> Any:
+            return await anext(self._iterator)
 
         async def _iter_events(self) -> Any:
             for event in self._events:
@@ -762,6 +781,7 @@ def llm_fallback(input_data: Any) -> dict[str, Any]:
                 await stream._run()
             except BaseException as exc:  # noqa: BLE001 - scenario records stable error contract
                 error = exc
+            await asyncio.gather(*(status.recovering_task for status in adapter._status if status.recovering_task))
             message = str(error) if error is not None else ""
             retryable = bool(getattr(error, "retryable", False))
             return {
@@ -1828,7 +1848,7 @@ def llm_strict_schema(input_data: Any) -> dict[str, Any]:
             },
         }
         strict = copy.deepcopy(schema)
-        strict = normalizer(strict, path=(), root=strict)
+        strict = normalizer(strict, path=(), root=strict, null_sentinel_for_defaults=False)
         metadata = strict["properties"]["metadata"]
         return {
             "contract": "llm-strict-schema",
@@ -1865,7 +1885,7 @@ def llm_strict_schema(input_data: Any) -> dict[str, Any]:
             },
         }
         strict = copy.deepcopy(schema)
-        strict = normalizer(strict, path=(), root=strict)
+        strict = normalizer(strict, path=(), root=strict, null_sentinel_for_defaults=False)
         location = strict["properties"]["location"]
         return {
             "contract": "llm-strict-schema",
@@ -1895,7 +1915,7 @@ def llm_strict_schema(input_data: Any) -> dict[str, Any]:
             },
         }
         strict = copy.deepcopy(schema)
-        strict = normalizer(strict, path=(), root=strict)
+        strict = normalizer(strict, path=(), root=strict, null_sentinel_for_defaults=False)
         metadata = strict["properties"]["metadata"]
         return {
             "contract": "llm-strict-schema",
@@ -1924,7 +1944,7 @@ def llm_strict_schema(input_data: Any) -> dict[str, Any]:
             },
         }
         strict = copy.deepcopy(schema)
-        strict = normalizer(strict, path=(), root=strict)
+        strict = normalizer(strict, path=(), root=strict, null_sentinel_for_defaults=True)
         limit = strict["properties"]["limit"]
         return {
             "contract": "llm-strict-schema",
@@ -2940,7 +2960,7 @@ def llm_thinking_tokens(input_data: Any) -> dict[str, Any]:
     if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
         raise ValueError("values must be a list of strings")
     module = load_reference_llm_utils()
-    thinking = asyncio.Event()
+    thinking = module.ThinkingTokenFilter()
     events = []
     for value in values:
         output = module.strip_thinking_tokens(value, thinking)
@@ -2950,7 +2970,7 @@ def llm_thinking_tokens(input_data: Any) -> dict[str, Any]:
                 "input": value,
                 "output_present": output is not None,
                 "output": "" if output is None else output,
-                "thinking": thinking.is_set(),
+                "thinking": thinking._end_marker is not None,
             }
         )
     return {"contract": "llm-thinking-tokens", "events": events}

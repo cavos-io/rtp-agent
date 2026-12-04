@@ -388,7 +388,7 @@ func (b *AudioArrayBuffer) PushFrame(frame *model.AudioFrame) (int, error) {
 		return 0, nil
 	}
 	if int(frame.SamplesPerChannel) > len(b.buffer) {
-		return 0, fmt.Errorf("frame samples are greater than the buffer size")
+		return 0, fmt.Errorf("frame samples (%d) are greater than the buffer size (%d)", frame.SamplesPerChannel, len(b.buffer))
 	}
 	if frame.NumChannels == 0 {
 		return 0, fmt.Errorf("frame has no channels")

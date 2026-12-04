@@ -453,9 +453,10 @@ func TestBuildXAIMessagesIncludesImageContent(t *testing.T) {
 func TestXAIStreamStripsThinkingChunks(t *testing.T) {
 	stream := &xaiStream{resp: &http.Response{
 		Body: io.NopCloser(strings.NewReader(strings.Join([]string{
-			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"<think>"}}]}`,
-			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"hidden reasoning"}}]}`,
-			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"</think>visible"}}]}`,
+			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"<thi"}}]}`,
+			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"nk>hidden reasoning"}}]}`,
+			`data: {"id":"chat","choices":[{"delta":{"role":"assistant","content":"</think>visible<th"}}]}`,
+			`data: {"id":"chat","choices":[{"delta":{},"finish_reason":"stop"}]}`,
 			`data: [DONE]`,
 		}, "\n"))),
 	}}
@@ -464,16 +465,15 @@ func TestXAIStreamStripsThinkingChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Next() error = %v", err)
 	}
-	if chunk.Delta.Content != "" {
-		t.Fatalf("first chunk content = %q, want empty", chunk.Delta.Content)
-	}
-
-	chunk, err = stream.Next()
-	if err != nil {
-		t.Fatalf("Next() error = %v", err)
-	}
 	if chunk.Delta.Content != "visible" {
-		t.Fatalf("second visible content = %q, want visible", chunk.Delta.Content)
+		t.Fatalf("first visible content = %q, want visible", chunk.Delta.Content)
+	}
+	tail, err := stream.Next()
+	if err != nil || tail == nil || tail.Delta.Content != "<th" {
+		t.Fatalf("final partial delimiter = %#v, %v, want literal <th", tail, err)
+	}
+	if chunk, err := stream.Next(); chunk != nil || !errors.Is(err, io.EOF) {
+		t.Fatalf("Next after visible chunk = %v, %v, want EOF", chunk, err)
 	}
 }
 

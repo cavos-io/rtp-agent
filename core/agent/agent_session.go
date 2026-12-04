@@ -3056,17 +3056,18 @@ func (s *AgentSession) finishUserTurnSpan(span trace.Span) {
 
 // finishEmptyUserTurnSpanLocked closes only the unclaimed candidate captured at resume.
 // Caller holds s.mu.
-func (s *AgentSession) finishEmptyUserTurnSpanLocked(candidate trace.Span, endedAt time.Time) bool {
+func (s *AgentSession) finishEmptyUserTurnSpanLocked(candidate trace.Span, endedAt time.Time, events []sttTraceEvent) bool {
 	if s.userSpeakingSpan != nil || s.userTurnClaims > 0 || candidate == nil || s.userTurnSpan == nil ||
 		s.userTurnSpan.SpanContext().SpanID() != candidate.SpanContext().SpanID() {
 		return false
 	}
 	s.userTurnCtx, s.userTurnSpan = nil, nil
+	stampSTTEvents(candidate, events)
 	candidate.End(trace.WithTimestamp(endedAt))
 	return true
 }
 
-func (s *AgentSession) finishBackchannelUserTurnSpan(endedAt time.Time, turns *turnTelemetry) bool {
+func (s *AgentSession) finishBackchannelUserTurnSpan(endedAt time.Time, turns *turnTelemetry, events []sttTraceEvent) bool {
 	s.mu.Lock()
 	if s.userSpeakingSpan != nil || s.userTurnClaims > 0 {
 		s.mu.Unlock()
@@ -3078,6 +3079,7 @@ func (s *AgentSession) finishBackchannelUserTurnSpan(endedAt time.Time, turns *t
 	s.userTurnCtx = nil
 	s.mu.Unlock()
 	if span != nil {
+		stampSTTEvents(span, events)
 		span.End(trace.WithTimestamp(endedAt))
 	}
 	return true

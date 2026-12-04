@@ -1477,7 +1477,7 @@ def stt_stream_adapter(input_data: Any) -> dict[str, Any]:
         vad_event = type(
             "VADEvent",
             (),
-            {"type": "end_of_speech", "frames": []},
+            {"type": "end_of_speech", "silence_duration": 0, "inference_duration": 0, "frames": []},
         )()
         adapter = stream_adapter_module.StreamAdapter(stt=wrapped, vad=FakeVAD([vad_event]))
         events = asyncio.run(collect_stream_events(adapter))
@@ -1499,7 +1499,7 @@ def stt_stream_adapter(input_data: Any) -> dict[str, Any]:
         vad_event = type(
             "VADEvent",
             (),
-            {"type": "end_of_speech", "frames": [object()]},
+            {"type": "end_of_speech", "silence_duration": 0, "inference_duration": 0, "frames": [object()]},
         )()
         adapter = stream_adapter_module.StreamAdapter(stt=wrapped, vad=FakeVAD([vad_event]))
         events = asyncio.run(collect_stream_events(adapter))

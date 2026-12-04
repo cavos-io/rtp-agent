@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -4937,6 +4938,7 @@ func TestAgentActivityCommitUserTurnSupersedesPendingCommit(t *testing.T) {
 }
 
 func TestAgentActivityCommitUserTurnDoesNotCancelActiveHook(t *testing.T) {
+	recorder := turnSpanRecorder(t)
 	agent := &blockingTurnAgent{
 		Agent:   NewAgent("test"),
 		started: make(chan *llm.ChatMessage, 2),
@@ -4946,10 +4948,17 @@ func TestAgentActivityCommitUserTurnDoesNotCancelActiveHook(t *testing.T) {
 	session := NewAgentSession(agent, nil, AgentSessionOptions{})
 	activity := NewAgentActivity(agent, session)
 	defer activity.Stop()
+	session.activity = activity
+	pipeline := NewPipelineAgent(nil, nil, nil, nil, nil)
+	pipeline.session, pipeline.ctx = session, context.Background()
+	deliver := func(text string, receivedAt time.Time) {
+		pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{{
+			Type: stt.SpeechEventFinalTranscript, ReceivedAt: receivedAt,
+			Alternatives: []stt.SpeechData{{Text: text, Confidence: 0.9}},
+		}}})
+	}
 
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "first active hook", Confidence: 0.9}},
-	})
+	deliver("first active hook", time.Unix(1, 0))
 	firstDone := make(chan error, 1)
 	go func() {
 		_, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{})
@@ -4964,9 +4973,7 @@ func TestAgentActivityCommitUserTurnDoesNotCancelActiveHook(t *testing.T) {
 		t.Fatal("first hook did not start")
 	}
 
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "second active hook", Confidence: 0.9}},
-	})
+	deliver("second active hook", time.Unix(2, 0))
 	secondDone := make(chan error, 1)
 	go func() {
 		_, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{})
@@ -5003,6 +5010,21 @@ func TestAgentActivityCommitUserTurnDoesNotCancelActiveHook(t *testing.T) {
 		}
 	case <-testTimeout():
 		t.Fatal("second CommitUserTurn did not finish")
+	}
+	var arrivals []float64
+	for _, span := range recorder.Ended() {
+		if span.Name() != "user_turn" {
+			continue
+		}
+		var events []sttTraceEvent
+		raw := spanAttributeValues(span.Attributes())[telemetry.AttrSTTEvents].AsString()
+		if err := json.Unmarshal([]byte(raw), &events); err != nil || len(events) != 1 {
+			t.Fatalf("turn events = %s, err = %v", raw, err)
+		}
+		arrivals = append(arrivals, events[0].ReceivedAt)
+	}
+	if len(arrivals) != 2 || arrivals[0] != 1 || arrivals[1] != 2 {
+		t.Fatalf("overlapping commits collected arrivals %v", arrivals)
 	}
 }
 

@@ -763,13 +763,22 @@ func runLLMFallback(input json.RawMessage) (any, error) {
 			},
 		}, nil
 	case "all_failed_error":
-		primary := &fakeScenarioLLM{label: "primary", err: errors.New("primary unavailable")}
-		fallback := &fakeScenarioLLM{label: "fallback", err: errors.New("fallback unavailable")}
+		primary := &fakeScenarioLLM{label: "primary", callStarted: make(chan struct{}, 2), err: errors.New("primary unavailable")}
+		fallback := &fakeScenarioLLM{label: "fallback", callStarted: make(chan struct{}, 2), err: errors.New("fallback unavailable")}
 		adapter := lkllm.NewFallbackAdapter([]lkllm.LLM{primary, fallback})
 		stream, err := adapter.Chat(context.Background(), lkllm.NewChatContext())
 		if err == nil {
 			defer stream.Close()
 			_, err = stream.Next()
+		}
+		for _, provider := range []*fakeScenarioLLM{primary, fallback} {
+			for range 2 {
+				select {
+				case <-provider.callStarted:
+				case <-time.After(time.Second):
+					return nil, fmt.Errorf("missing attempt or recovery for %s", provider.label)
+				}
+			}
 		}
 		message := ""
 		if err != nil {
@@ -4976,16 +4985,16 @@ func runLLMThinkingTokens(input json.RawMessage) (any, error) {
 	if payload.Values == nil {
 		payload.Values = []string{"hello", "<think>", "hidden reasoning", "</think>visible"}
 	}
-	thinking := false
+	var thinking lkllm.ThinkingTokenFilter
 	events := make([]map[string]any, 0, len(payload.Values))
 	for _, value := range payload.Values {
-		output, ok := lkllm.StripThinkingTokens(value, &thinking)
+		output, ok := thinking.Filter(value, false)
 		events = append(events, map[string]any{
 			"name":           "strip_thinking_tokens",
 			"input":          value,
 			"output_present": ok,
 			"output":         output,
-			"thinking":       thinking,
+			"thinking":       thinking.Thinking(),
 		})
 	}
 	return map[string]any{
@@ -5569,11 +5578,15 @@ type fakeScenarioLLM struct {
 	err          error
 	options      []lkllm.ChatOptions
 	calls        int
+	callStarted  chan struct{}
 	prewarmCalls int
 }
 
 func (f *fakeScenarioLLM) Chat(_ context.Context, _ *lkllm.ChatContext, opts ...lkllm.ChatOption) (lkllm.LLMStream, error) {
 	f.calls++
+	if f.callStarted != nil {
+		f.callStarted <- struct{}{}
+	}
 	var options lkllm.ChatOptions
 	for _, opt := range opts {
 		opt(&options)

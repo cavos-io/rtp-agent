@@ -1,0 +1,18 @@
+{
+  "contract": "stt-event-traces",
+  "events": [
+    {"type": "hold"},
+    {"type": "start_of_speech", "received_at": 100},
+    {"type": "interim_transcript", "received_at": 101.25, "alternatives": ["你好🙂", "ignored"]},
+    {"type": "preflight_transcript", "received_at": 101.125, "alternatives": [" hello "]},
+    {"type": "final_transcript", "received_at": 101.5, "alternatives": ["hello"]},
+    {"type": "final_transcript", "received_at": 101.75, "alternatives": [""]},
+    {"type": "commit"},
+    {"type": "hold"},
+    {"type": "interim_transcript", "received_at": 102.25},
+    {"type": "clear"},
+    {"type": "hold"},
+    {"type": "interim_transcript", "received_at": 103.5},
+    {"type": "close"}
+  ]
+}

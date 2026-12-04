@@ -133,12 +133,23 @@ func (f *FallbackAdapter) Label() string {
 	return "tts.FallbackAdapter"
 }
 
+func (f *FallbackAdapter) nextInstance() TTS {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, provider := range f.ttss {
+		if f.status[i].available {
+			return provider
+		}
+	}
+	return f.ttss[0]
+}
+
 func (f *FallbackAdapter) Model() string {
-	return "FallbackAdapter"
+	return Model(f.nextInstance())
 }
 
 func (f *FallbackAdapter) Provider() string {
-	return "livekit"
+	return Provider(f.nextInstance())
 }
 
 func (f *FallbackAdapter) Prewarm() {
@@ -1032,6 +1043,7 @@ func (s *fallbackSynthesizeStream) tryStartStreamLocked(index int) error {
 }
 
 func (s *fallbackSynthesizeStream) tryStartStreamWithActivation(index int, activationLocked bool) error {
+	var failedStarts []int
 	for i := index; i < len(s.adapter.ttss); i++ {
 		if !s.adapter.shouldTry(i) {
 			continue
@@ -1052,12 +1064,17 @@ func (s *fallbackSynthesizeStream) tryStartStreamWithActivation(index int, activ
 					continue
 				}
 				s.adapter.markUnavailable(i)
-				s.adapter.tryRecoverStream(i, s.inputBuffer)
+				failedStarts = append(failedStarts, i)
 				break
 			}
 
 			includeFlush := isNilSynthesizeStream(s.activeStream)
 			inputs, inputDone := s.activateProviderStream(stream, i, activationLocked)
+			// Once a provider accepts the input, earlier failed starts have text to replay.
+			for _, failed := range failedStarts {
+				s.adapter.tryRecoverStream(failed, inputs)
+			}
+			failedStarts = nil
 			if err := replaySynthesizeInputs(stream, inputs, inputDone, includeFlush); err != nil {
 				stream.Close()
 				if s.canRetryTTS(i) {

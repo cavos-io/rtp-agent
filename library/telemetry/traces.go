@@ -76,6 +76,7 @@ const (
 	AttrEOUUnlikelyThreshold = "lk.eou.unlikely_threshold"
 	AttrEOUDelay             = "lk.eou.endpointing_delay"
 	AttrEOULanguage          = "lk.eou.language"
+	AttrSTTEvents            = "lk.stt.events"
 	AttrUserTranscript       = "lk.pii.user_transcript"
 	AttrTranscriptConfidence = "lk.transcript_confidence"
 	AttrTranscriptionDelay   = "lk.transcription_delay"

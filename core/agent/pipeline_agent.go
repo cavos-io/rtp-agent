@@ -760,17 +760,19 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 		if ev.Type != stt.SpeechEventInterimTranscript && ev.Type != stt.SpeechEventPreflightTranscript && ev.Type != stt.SpeechEventFinalTranscript {
 			continue
 		}
-		if len(ev.Alternatives) == 0 {
-			continue
-		}
-		va.applyAudioParticipantIDToSpeechEvent(ev)
-
-		alternative := ev.Alternatives[0]
 		va.mu.Lock()
 		session := va.session
 		ctx := va.ctx
 		va.mu.Unlock()
 		activity := session.currentActivity()
+		if activity != nil {
+			activity.recordSTTEvent(ev)
+		}
+		if len(ev.Alternatives) == 0 {
+			continue
+		}
+		va.applyAudioParticipantIDToSpeechEvent(ev)
+		alternative := ev.Alternatives[0]
 		if activity != nil {
 			if va.recovery != nil && !va.recovery.PrimaryEvidence(activity.speechEpoch()) {
 				session.EmitUserInputTranscribed(UserInputTranscribedEvent{
@@ -854,6 +856,8 @@ func (va *PipelineAgent) onRecoveredSpeech(job sttRecoveryJob, event *stt.Speech
 		})
 		return
 	}
+	event = stt.AlignSpeechEventTiming(event, nil)
+	activity.recordSTTEvent(event)
 	activity.OnFinalTranscript(event)
 }
 
@@ -1265,7 +1269,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			replyCtx.Append(&fncCall)
 			replyCtx.Append(toolOut.FncCallOut)
 		}
-		return toolOut.FncCallOut != nil
+		return toolOut.FncCallOut != nil && !toolOut.FncCallOut.SuppressReply
 	}
 
 	// In Python parity, we loop for tool calls
@@ -1546,7 +1550,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 		if executedTools {
 			if ev, err := NewFunctionToolsExecutedEvent(functionCalls, functionCallOutputs); err == nil {
 				for _, out := range functionCallOutputs {
-					if out != nil {
+					if out != nil && !out.SuppressReply {
 						ev.ReplyRequired = true
 						break
 					}
@@ -1608,7 +1612,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 				if executedTools {
 					if ev, err := NewFunctionToolsExecutedEvent(functionCalls, functionCallOutputs); err == nil {
 						for _, out := range functionCallOutputs {
-							if out != nil {
+							if out != nil && !out.SuppressReply {
 								ev.ReplyRequired = true
 								break
 							}

@@ -118,9 +118,10 @@ func (a *AgentActivity) finishBackchannelUserTurn() {
 		a.pendingUserTranscript != "" || a.pendingInterimTranscript != "" || a.pendingPreflightTranscript != "" {
 		return
 	}
-	if !a.Session.finishBackchannelUserTurnSpan(a.userSpeechStoppedAt, &a.turnTelemetry) {
+	if !a.Session.finishBackchannelUserTurnSpan(a.userSpeechStoppedAt, &a.turnTelemetry, a.pendingSTTEvents) {
 		return
 	}
+	a.pendingSTTEvents = nil
 	a.userTurnStartedAt = time.Time{}
 	a.pendingStartedSpeakingAt = nil
 	a.pendingStoppedSpeakingAt = nil

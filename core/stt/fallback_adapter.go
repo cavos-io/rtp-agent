@@ -190,12 +190,23 @@ func (f *FallbackAdapter) Label() string {
 	return "stt.FallbackAdapter"
 }
 
+func (f *FallbackAdapter) nextInstance() STT {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, provider := range f.stts {
+		if f.available[i] {
+			return provider
+		}
+	}
+	return f.stts[0]
+}
+
 func (f *FallbackAdapter) Model() string {
-	return "FallbackAdapter"
+	return Model(f.nextInstance())
 }
 
 func (f *FallbackAdapter) Provider() string {
-	return "livekit"
+	return Provider(f.nextInstance())
 }
 
 func (f *FallbackAdapter) Prewarm() {
