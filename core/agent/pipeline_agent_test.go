@@ -3329,14 +3329,17 @@ func TestStreamableSTTReturnsStreamingProvider(t *testing.T) {
 	}
 }
 
-func TestStreamableSTTKeepsProviderEndpointingSTTUnwrapped(t *testing.T) {
-	provider := &fakePipelineSTT{endpointing: true}
-	wrapped, err := streamableSTT(provider, nil)
+func TestStreamableSTTKeepsStreamingSTTUnwrappedWithVAD(t *testing.T) {
+	provider := &fakePipelineSTT{}
+	wrapped, err := streamableSTT(provider, &fakePipelineVAD{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if wrapped.Capabilities().ManualFlush {
+		t.Fatal("adding a local VAD enabled manual flush on an unsupported provider")
+	}
 	if wrapped != stt.STT(provider) {
-		t.Fatalf("streamableSTT returned %T, want the provider-endpointing STT unwrapped", wrapped)
+		t.Fatalf("streamableSTT returned %T, want the streaming STT unwrapped", wrapped)
 	}
 }
 
@@ -7850,12 +7853,10 @@ type fakePipelineSTT struct {
 	stt.MetricsEmitter
 	stt.ErrorEmitter
 
-	model         string
-	provider      string
-	stream        *fakePipelineRecognizeStream
-	streamErr     error
-	endpointing   bool
-	voiceActivity bool
+	model     string
+	provider  string
+	stream    *fakePipelineRecognizeStream
+	streamErr error
 }
 
 func (f *fakePipelineSTT) Label() string { return "fake-stt" }
@@ -7865,7 +7866,7 @@ func (f *fakePipelineSTT) Model() string { return f.model }
 func (f *fakePipelineSTT) Provider() string { return f.provider }
 
 func (f *fakePipelineSTT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, ProviderEndpointing: f.endpointing, VoiceActivity: f.voiceActivity}
+	return stt.STTCapabilities{Streaming: true}
 }
 
 func (f *fakePipelineSTT) Stream(context.Context, string) (stt.RecognizeStream, error) {

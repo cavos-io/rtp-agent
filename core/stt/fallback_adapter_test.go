@@ -46,16 +46,16 @@ func TestFallbackAdapterAggregatesProviderCapabilities(t *testing.T) {
 	}
 }
 
-func TestFallbackAdapterProviderEndpointingRequiresEveryProvider(t *testing.T) {
+func TestFallbackAdapterManualFlushRequiresEveryProvider(t *testing.T) {
 	endpointing := func(label string) STT {
-		return &metadataSTT{label: label, capabilities: STTCapabilities{Streaming: true, ProviderEndpointing: true}}
+		return &metadataSTT{label: label, capabilities: STTCapabilities{Streaming: true, ManualFlush: true}}
 	}
-	if !NewFallbackAdapter([]STT{endpointing("gemini-a"), endpointing("gemini-b")}).Capabilities().ProviderEndpointing {
-		t.Fatal("ProviderEndpointing = false, want true when every provider endpoints")
+	if !NewFallbackAdapter([]STT{endpointing("gemini-a"), endpointing("gemini-b")}).Capabilities().ManualFlush {
+		t.Fatal("ManualFlush = false, want true when every provider supports flushing")
 	}
 	mixed := NewFallbackAdapter([]STT{endpointing("gemini"), &metadataSTT{label: "chirp", capabilities: STTCapabilities{Streaming: true}}})
-	if mixed.Capabilities().ProviderEndpointing {
-		t.Fatal("ProviderEndpointing = true, want false when a fallback provider does not provide endpointing")
+	if mixed.Capabilities().ManualFlush {
+		t.Fatal("ManualFlush = true, want false when a fallback provider does not support flushing")
 	}
 }
 

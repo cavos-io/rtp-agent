@@ -299,8 +299,8 @@ func TestGeminiVoiceActivityEvents(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := fakeLive(t, script)
 			WithSTTVoiceActivity(tc.enabled)(p)
-			if p.Capabilities().VoiceActivity != tc.enabled {
-				t.Fatalf("VoiceActivity capability = %v, want %v", p.Capabilities().VoiceActivity, tc.enabled)
+			if !p.Capabilities().ManualFlush {
+				t.Fatal("manual flush must be available independently of voice activity reporting")
 			}
 			s := streamForTest(t, p)
 			for i, kind := range tc.want {
@@ -322,13 +322,13 @@ func TestGeminiVoiceActivityEvents(t *testing.T) {
 	}
 }
 
-func TestGeminiDeclaresProviderEndpointing(t *testing.T) {
+func TestGeminiDeclaresManualFlush(t *testing.T) {
 	p, err := NewSTT("key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Capabilities().ProviderEndpointing {
-		t.Fatal("Gemini finals end the user turn; ProviderEndpointing must be declared")
+	if !p.Capabilities().ManualFlush {
+		t.Fatal("Gemini must advertise manual flush by default")
 	}
 }
 
@@ -706,39 +706,58 @@ func streamEndRecorder(t *testing.T, connections *atomic.Int32, wire chan<- stri
 
 func nextWire(t *testing.T, wire <-chan string, want string) {
 	t.Helper()
-	for {
-		select {
-		case got := <-wire:
-			if got == want {
-				return
-			}
-			if want == "audio" {
-				t.Fatalf("wire sent %q, want %q", got, want)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("wire never sent %q", want)
+	select {
+	case got := <-wire:
+		if got != want {
+			t.Fatalf("wire = %q, want %q", got, want)
 		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for %s", want)
 	}
 }
-
 func TestGeminiFlushSendsStreamEndOnSameSession(t *testing.T) {
 	var connections atomic.Int32
 	wire := make(chan string, 64)
-	p := fakeLive(t, streamEndRecorder(t, &connections, wire), WithSTTStreamEndOnFlush(0))
+	p := fakeLive(t, streamEndRecorder(t, &connections, wire))
 	s := streamForTest(t, p)
-
-	if err := s.PushFrame(speechFrame(8000)); err != nil {
-		t.Fatal(err)
+	for turn := 1; turn <= 2; turn++ {
+		// No audio before the first flush or since the previous boundary.
+		if err := stt.FlushTurnBoundary(p, s); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PushFrame(speechFrame(8000)); err != nil {
+			t.Fatal(err)
+		}
+		if err := stt.FlushTurnBoundary(p, s); err != nil {
+			t.Fatal(err)
+		}
+		nextWire(t, wire, "audio")
+		nextWire(t, wire, "end")
+		if ev, err := s.Next(); err != nil || ev.Type != stt.SpeechEventFinalTranscript || ev.Alternatives[0].Text != "selesai" {
+			t.Fatalf("turn %d final = %+v, err = %v", turn, ev, err)
+		}
+		expectEndOfSpeech(t, s)
 	}
-	if err := s.Flush(); err != nil {
+	if n := connections.Load(); n != 1 {
+		t.Fatalf("connections = %d, want one session for both turns", n)
+	}
+	if err := s.(stt.InputEnding).EndInput(); err != nil {
 		t.Fatal(err)
 	}
 	nextWire(t, wire, "end")
-	if ev, err := s.Next(); err != nil || ev.Type != stt.SpeechEventFinalTranscript || ev.Alternatives[0].Text != "selesai" {
-		t.Fatalf("final after stream end: %+v %v", ev, err)
+	if err := s.Flush(); err == nil {
+		t.Fatal("accepted flush after end")
 	}
-	expectEndOfSpeech(t, s)
+}
 
+func TestGeminiLegacyDelayFlushesBeforeNextAudio(t *testing.T) {
+	var connections atomic.Int32
+	wire := make(chan string, 8)
+	p := fakeLive(t, streamEndRecorder(t, &connections, wire), WithSTTStreamEndOnFlush(time.Hour))
+	s := streamForTest(t, p)
+	if err := s.PushFrame(speechFrame(8000)); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -746,54 +765,58 @@ func TestGeminiFlushSendsStreamEndOnSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	nextWire(t, wire, "audio")
-	select {
-	case got := <-wire:
-		t.Fatalf("flush without new audio sent %q", got)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if n := connections.Load(); n != 1 {
-		t.Fatalf("connections = %d, want the session kept open after stream end", n)
-	}
+	nextWire(t, wire, "end")
+	nextWire(t, wire, "audio")
 }
 
-func TestGeminiDelayedStreamEndCancelledBySpeech(t *testing.T) {
-	var connections atomic.Int32
-	wire := make(chan string, 64)
-	p := fakeLive(t, streamEndRecorder(t, &connections, wire), WithSTTStreamEndOnFlush(150*time.Millisecond))
-	s := streamForTest(t, p)
-
-	if err := s.PushFrame(speechFrame(8000)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PushFrame(speechFrame(8000)); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.After(300 * time.Millisecond)
-	for waiting := true; waiting; {
-		select {
-		case got := <-wire:
-			if got == "end" {
-				t.Fatal("speech during the delay must cancel the stream end")
+func TestGeminiTerminalDrainAfterHybridBoundary(t *testing.T) {
+	// The server uses the same wire marker for a turn boundary and end of input.
+	// Only the latter may finish the reader on a turnComplete response.
+	p := fakeLive(t, func(c *websocket.Conn) {
+		for _, text := range []string{"first turn", "terminal tail"} {
+			var audio, boundary map[string]any
+			if err := c.ReadJSON(&audio); err != nil {
+				return
 			}
-		case <-deadline:
-			waiting = false
+			if audio["realtimeInput"].(map[string]any)["audio"] == nil {
+				t.Errorf("expected audio before boundary: %v", audio)
+				return
+			}
+			if err := c.ReadJSON(&boundary); err != nil {
+				return
+			}
+			if boundary["realtimeInput"].(map[string]any)["audioStreamEnd"] != true {
+				t.Errorf("expected end marker: %v", boundary)
+				return
+			}
+			if err := c.WriteJSON(map[string]any{"serverContent": map[string]any{
+				"inputTranscription": map[string]any{"text": text}, "turnComplete": true,
+			}}); err != nil {
+				return
+			}
 		}
+	})
+	stream := streamForTest(t, p)
+	for i, text := range []string{"first turn", "terminal tail"} {
+		if err := stream.PushFrame(speechFrame(8000)); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if i == 0 {
+			err = stt.FlushTurnBoundary(p, stream)
+		} else {
+			err = stream.(stt.InputEnding).EndInput()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := stream.Next()
+		if err != nil || ev.Type != stt.SpeechEventFinalTranscript || ev.Alternatives[0].Text != text {
+			t.Fatalf("final for %q = %+v, err %v", text, ev, err)
+		}
+		expectEndOfSpeech(t, stream)
 	}
-
-	start := time.Now()
-	if err := s.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PushFrame(speechFrame(0)); err != nil {
-		t.Fatal(err)
-	}
-	if ev, err := s.Next(); err != nil || ev.Type != stt.SpeechEventFinalTranscript {
-		t.Fatalf("final after delayed stream end: %+v %v", ev, err)
-	}
-	if waited := time.Since(start); waited < 150*time.Millisecond {
-		t.Fatalf("stream end after %v, want the 150ms delay", waited)
+	if ev, err := stream.Next(); err != io.EOF {
+		t.Fatalf("terminal Next = %+v, %v", ev, err)
 	}
 }

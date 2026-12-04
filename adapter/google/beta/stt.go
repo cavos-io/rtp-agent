@@ -3,7 +3,6 @@ package beta
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,8 +40,6 @@ type STT struct {
 	options                           llm.APIConnectOptions
 	finalizeTimeout                   time.Duration
 	voiceActivity                     bool
-	streamEndOnFlush                  bool
-	streamEndDelay                    time.Duration
 }
 
 type STTOption func(*STT)
@@ -65,8 +62,9 @@ func WithSTTSampleRate(value uint32) STTOption { return func(s *STT) { s.sampleR
 
 func WithSTTVoiceActivity(value bool) STTOption { return func(s *STT) { s.voiceActivity = value } }
 
-func WithSTTStreamEndOnFlush(delay time.Duration) STTOption {
-	return func(s *STT) { s.streamEndOnFlush, s.streamEndDelay = true, delay }
+// Deprecated: Gemini flushes turn boundaries immediately. The delay is ignored.
+func WithSTTStreamEndOnFlush(time.Duration) STTOption {
+	return func(*STT) {}
 }
 func WithSTTConnectOptions(value llm.APIConnectOptions) STTOption {
 	return func(s *STT) { s.options = value }
@@ -107,7 +105,7 @@ func (s *STT) Model() string           { return s.model }
 func (s *STT) Provider() string        { return "google" }
 func (s *STT) InputSampleRate() uint32 { return s.sampleRate }
 func (s *STT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, InterimResults: true, ProviderEndpointing: true, VoiceActivity: s.voiceActivity}
+	return stt.STTCapabilities{Streaming: true, InterimResults: true, ManualFlush: true}
 }
 func (s *STT) Recognize(context.Context, []*model.AudioFrame, string) (*stt.SpeechEvent, error) {
 	return nil, errors.New("gemini STT only supports streaming recognition")
@@ -169,7 +167,6 @@ type recognizeStream struct {
 	err         error // Written before done/events close; read only after events is closed.
 
 	audioSinceStreamEnd bool
-	streamEndTimer      *time.Timer
 }
 
 func (s *recognizeStream) PushFrame(frame *model.AudioFrame) error {
@@ -188,10 +185,6 @@ func (s *recognizeStream) PushFrame(frame *model.AudioFrame) error {
 		return errors.New("gemini STT input sample rate changed")
 	}
 	s.inputRate = frame.SampleRate
-	if s.streamEndTimer != nil && loudPCM(frame.Data) {
-		s.streamEndTimer.Stop()
-		s.streamEndTimer = nil
-	}
 	if frame.SampleRate != s.owner.sampleRate {
 		if s.resampler == nil {
 			var err error
@@ -246,8 +239,7 @@ func (s *recognizeStream) flush() error {
 	return nil
 }
 
-// Flush drains resampled audio. Only WithSTTStreamEndOnFlush makes it finalize
-// the Gemini turn; by default it matches the Python plugin's ignored flush sentinel.
+// Flush sends the buffered audio and ends the current Gemini turn on the open session.
 func (s *recognizeStream) Flush() error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
@@ -257,49 +249,16 @@ func (s *recognizeStream) Flush() error {
 	if err := s.flush(); err != nil {
 		return err
 	}
-	if !s.owner.streamEndOnFlush || !s.audioSinceStreamEnd {
+	if !s.audioSinceStreamEnd {
 		return nil
 	}
-	if s.owner.streamEndDelay <= 0 {
-		return s.endAudioStream()
+	if err := s.enqueue(inputMessage{streamEnd: true}); err != nil {
+		return err
 	}
-	if s.streamEndTimer != nil {
-		s.streamEndTimer.Stop()
-	}
-	var timer *time.Timer
-	timer = time.AfterFunc(s.owner.streamEndDelay, func() {
-		s.inputMu.Lock()
-		defer s.inputMu.Unlock()
-		if s.streamEndTimer != timer || s.checkInput() != nil {
-			return
-		}
-		_ = s.endAudioStream()
-	})
-	s.streamEndTimer = timer
+	s.audioSinceStreamEnd = false
 	return nil
 }
 
-func (s *recognizeStream) endAudioStream() error {
-	s.streamEndTimer = nil
-	s.audioSinceStreamEnd = false
-	logger.Logger.Debugw("gemini.audio_stream_end")
-	return s.enqueue(inputMessage{streamEnd: true})
-}
-
-const speechFloorMeanSquare = 327.68 * 327.68 // -40 dBFS
-
-func loudPCM(data []byte) bool {
-	n := len(data) / 2
-	if n == 0 {
-		return false
-	}
-	var sum float64
-	for i := 0; i+1 < len(data); i += 2 {
-		v := float64(int16(binary.LittleEndian.Uint16(data[i:])))
-		sum += v * v
-	}
-	return sum/float64(n) > speechFloorMeanSquare
-}
 func (s *recognizeStream) EndInput() error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
