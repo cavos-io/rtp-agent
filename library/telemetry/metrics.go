@@ -200,6 +200,40 @@ func (m *EOUMetrics) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// EOTInferenceMetrics describes one audio turn prediction. Durations are in seconds.
+type EOTInferenceMetrics struct {
+	Timestamp          time.Time
+	TotalDuration      float64 // Earliest input audio creation to response receipt.
+	DetectionDelay     float64 // Latest input audio creation to response receipt.
+	PredictionDuration float64 // Server-side inference time.
+	NumRequests        *int    // Defaults to one when omitted.
+	Metadata           *Metadata
+}
+
+func (*EOTInferenceMetrics) GetType() string { return "eot_inference_metrics" }
+
+func (m *EOTInferenceMetrics) requestCount() int {
+	if m.NumRequests == nil {
+		return 1
+	}
+	return *m.NumRequests
+}
+
+func (m *EOTInferenceMetrics) MarshalJSON() ([]byte, error) {
+	if m == nil {
+		return json.Marshal(nil)
+	}
+	return json.Marshal(map[string]any{
+		"type":                m.GetType(),
+		"timestamp":           timeToUnixSeconds(m.Timestamp),
+		"total_duration":      m.TotalDuration,
+		"detection_delay":     m.DetectionDelay,
+		"prediction_duration": m.PredictionDuration,
+		"num_requests":        m.requestCount(),
+		"metadata":            m.Metadata,
+	})
+}
+
 type InterruptionMetrics struct {
 	Label              string
 	Timestamp          time.Time
@@ -445,6 +479,20 @@ func (u *InterruptionModelUsage) GetType() string {
 	return u.Type
 }
 
+type EOTModelUsage struct {
+	Type          string `json:"type"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	TotalRequests int    `json:"total_requests"`
+}
+
+func (u *EOTModelUsage) GetType() string {
+	if u == nil || u.Type == "" {
+		return "eot_usage"
+	}
+	return u.Type
+}
+
 type AgentSessionUsage struct {
 	ModelUsage []ModelUsage `json:"model_usage"`
 }
@@ -473,6 +521,7 @@ type ModelUsageCollector struct {
 	llmUsage          map[[2]string]*LLMModelUsage
 	ttsUsage          map[[2]string]*TTSModelUsage
 	sttUsage          map[[2]string]*STTModelUsage
+	eotUsage          map[[2]string]*EOTModelUsage
 	interruptionUsage map[[2]string]*InterruptionModelUsage
 	mu                sync.Mutex
 }
@@ -482,6 +531,7 @@ func NewModelUsageCollector() *ModelUsageCollector {
 		llmUsage:          make(map[[2]string]*LLMModelUsage),
 		ttsUsage:          make(map[[2]string]*TTSModelUsage),
 		sttUsage:          make(map[[2]string]*STTModelUsage),
+		eotUsage:          make(map[[2]string]*EOTModelUsage),
 		interruptionUsage: make(map[[2]string]*InterruptionModelUsage),
 	}
 }
@@ -527,6 +577,14 @@ func (c *ModelUsageCollector) Collect(metrics AgentMetrics) {
 		usage.InputTokens += m.InputTokens
 		usage.OutputTokens += m.OutputTokens
 		usage.AudioDuration += m.AudioDuration
+	case *EOTInferenceMetrics:
+		key := [2]string{provider, model}
+		usage := c.eotUsage[key]
+		if usage == nil {
+			usage = &EOTModelUsage{Type: "eot_usage", Provider: provider, Model: model}
+			c.eotUsage[key] = usage
+		}
+		usage.TotalRequests += m.requestCount()
 	case *InterruptionMetrics:
 		usage := c.interruptionUsageFor(provider, model)
 		usage.TotalRequests += m.NumRequests
@@ -540,7 +598,7 @@ func (c *ModelUsageCollector) Flatten() []ModelUsage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	result := make([]ModelUsage, 0, len(c.llmUsage)+len(c.ttsUsage)+len(c.sttUsage)+len(c.interruptionUsage))
+	result := make([]ModelUsage, 0, len(c.llmUsage)+len(c.ttsUsage)+len(c.sttUsage)+len(c.interruptionUsage)+len(c.eotUsage))
 	for _, usage := range c.llmUsage {
 		copy := *usage
 		result = append(result, &copy)
@@ -554,6 +612,10 @@ func (c *ModelUsageCollector) Flatten() []ModelUsage {
 		result = append(result, &copy)
 	}
 	for _, usage := range c.interruptionUsage {
+		copy := *usage
+		result = append(result, &copy)
+	}
+	for _, usage := range c.eotUsage {
 		copy := *usage
 		result = append(result, &copy)
 	}
@@ -614,6 +676,8 @@ func extractMetricsProviderModel(metrics AgentMetrics) (string, string) {
 	case *TTSMetrics:
 		metadata = m.Metadata
 	case *STTMetrics:
+		metadata = m.Metadata
+	case *EOTInferenceMetrics:
 		metadata = m.Metadata
 	case *InterruptionMetrics:
 		metadata = m.Metadata

@@ -408,6 +408,9 @@ func TestSessionReportToDictIncludesModelUsage(t *testing.T) {
 		AudioDuration:   1.25,
 		Metadata:        &telemetry.Metadata{ModelProvider: "cartesia", ModelName: "sonic"},
 	})
+	session.EmitMetricsCollected(&telemetry.EOTInferenceMetrics{
+		Metadata: &telemetry.Metadata{ModelProvider: "livekit", ModelName: "audio"},
+	})
 	session.EmitMetricsCollected(&telemetry.InterruptionMetrics{
 		NumRequests: 11,
 		Metadata:    &telemetry.Metadata{ModelProvider: "livekit", ModelName: "adaptive"},
@@ -434,6 +437,9 @@ func TestSessionReportToDictIncludesModelUsage(t *testing.T) {
 	}
 	if ttsUsage["characters_count"] != 7 || ttsUsage["audio_duration"] != 1.25 {
 		t.Fatalf("TTS model usage = %#v, want character/audio counts", ttsUsage)
+	}
+	if eot := findReportModelUsage(modelUsage, "eot_usage", "livekit", "audio"); eot["total_requests"] != 1 {
+		t.Fatalf("EOT usage = %v, want one request", eot)
 	}
 	interruptionUsage := findReportModelUsage(modelUsage, "interruption_usage", "livekit", "adaptive")
 	if interruptionUsage == nil {

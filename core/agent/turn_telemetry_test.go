@@ -162,7 +162,11 @@ func TestTurnTelemetryStreamingOutcomes(t *testing.T) {
 						call.fail <- errors.New("prediction failed")
 					case "timeout", "pending":
 					default:
-						call.reply <- AudioTurnResult{Probability: .9, IsComplete: name != "incomplete"}
+						result := AudioTurnResult{Probability: .9, InferenceMs: 12, IsComplete: name != "incomplete"}
+						if name == "cached" {
+							result.DetectionDelay = new(.075)
+						}
+						call.reply <- result
 						<-request.done
 					}
 					turnVAD(a, vad.VADEventEndOfSpeech, 1.3, 0, .3)
@@ -173,7 +177,7 @@ func TestTurnTelemetryStreamingOutcomes(t *testing.T) {
 					// The EOU goroutine must have reached its prediction wait before
 					// inference finishes, rather than racing the cache snapshot.
 					synctest.Wait()
-					call.reply <- AudioTurnResult{Probability: .9, IsComplete: true}
+					call.reply <- AudioTurnResult{Probability: .9, IsComplete: true, InferenceMs: 12, DetectionDelay: new(0.0)}
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
@@ -186,6 +190,12 @@ func TestTurnTelemetryStreamingOutcomes(t *testing.T) {
 					t.Fatal("wrong parent tree")
 				}
 				attrs := spanAttributeValues(detection.Attributes())
+				value, present := attrs["lk.eou.detection_delay"]
+				if present != (name == "cached" || name == "pending") ||
+					(name == "cached" && value.AsFloat64() != .075) ||
+					(name == "pending" && value.AsFloat64() != 0) {
+					t.Fatalf("unexpected detection delay: %v", attrs)
+				}
 				if _, old := attrs["eou.from_cache"]; old {
 					t.Fatal("legacy cache attribute")
 				}
@@ -597,5 +607,93 @@ func TestTurnTelemetryWithoutDetectorAndManualCommit(t *testing.T) {
 			}
 			assertTurnTraceBounds(t, r.Ended())
 		})
+	}
+}
+
+type metricsTurnDetector struct {
+	fakeStreamDetector
+	handler func(*telemetry.EOTInferenceMetrics)
+}
+
+func (d *metricsTurnDetector) OnMetricsCollected(handler func(*telemetry.EOTInferenceMetrics)) func() {
+	d.handler = handler
+	return func() { d.handler = nil }
+}
+
+func TestTurnDetectorMetricsActivityLifecycle(t *testing.T) {
+	d := &metricsTurnDetector{}
+	a := NewAgent("test")
+	a.TurnDetector = d
+	session := NewAgentSession(a, nil, AgentSessionOptions{})
+	events := session.MetricsCollectedEvents()
+	if err := session.turnStream.configure(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.turnStream.close() })
+	for i := range 2 {
+		activity := NewAgentActivity(a, session)
+		activity.Start()
+		if d.handler == nil {
+			t.Fatal("activity did not subscribe to detector metrics")
+		}
+		metric := &telemetry.EOTInferenceMetrics{DetectionDelay: .01}
+		d.handler(metric)
+		select {
+		case event := <-events:
+			if event.Metrics != metric {
+				t.Fatalf("unexpected forwarded metric %v", event.Metrics)
+			}
+		default:
+			t.Fatal("missing detector metric")
+		}
+		if i == 1 {
+			turnVAD(activity, vad.VADEventStartOfSpeech, 1, .1, 0)
+			turnVAD(activity, vad.VADEventInferenceDone, 1.2, 0, .2)
+			call := nextTurnCall(t, d.streams[0])
+			_, request, _ := session.turnStream.snapshot(activity)
+			call.reply <- AudioTurnResult{Probability: 1, IsComplete: true, DetectionDelay: &metric.DetectionDelay}
+			<-request.done
+			for range 2 {
+				activity.streamingEndpointingDelay(context.Background(), "en", .3, 2.5)
+			}
+			select {
+			case event := <-events:
+				t.Fatalf("cached prediction emitted another metric: %v", event)
+			default:
+			}
+		}
+		activity.Stop()
+		if d.handler != nil {
+			t.Fatal("stopped activity still subscribed")
+		}
+	}
+	if got := session.ModelUsage().ModelUsage; len(got) != 1 || got[0].(*telemetry.EOTModelUsage).TotalRequests != 2 {
+		t.Fatalf("unexpected usage after handoff: %v", got)
+	}
+}
+
+func TestStreamingPredictionEmitsSessionMetricsOnce(t *testing.T) {
+	a, _, stream := setupTurnStream(t)
+	events := a.Session.MetricsCollectedEvents()
+	turnVAD(a, vad.VADEventStartOfSpeech, 1, .1, 0)
+	turnVAD(a, vad.VADEventInferenceDone, 1.2, 0, .2)
+	call := nextTurnCall(t, stream)
+	result := AudioTurnResult{Probability: .1, InferenceMs: 10}
+	now := time.Now()
+	result.RecordInferenceTiming(stream, now.Add(-time.Second), now.Add(-time.Millisecond*50), now)
+	call.reply <- result
+	select {
+	case ev := <-events:
+		if ev.Metrics != result.InferenceMetrics {
+			t.Fatalf("unexpected event %v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing per-inference metrics before endpointing")
+	}
+	for range 2 {
+		a.streamingEndpointingDelay(context.Background(), "en", .2, 2)
+	}
+	if usage := a.Session.ModelUsage().ModelUsage; len(usage) != 1 || usage[0].(*telemetry.EOTModelUsage).TotalRequests != 1 {
+		t.Fatalf("expected one inference across cached reads, got %v", usage)
 	}
 }

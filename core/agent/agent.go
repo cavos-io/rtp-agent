@@ -12,6 +12,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/core/tts"
 	"github.com/cavos-io/rtp-agent/core/vad"
+	"github.com/cavos-io/rtp-agent/library/telemetry"
 )
 
 type TurnDetectionMode string
@@ -28,9 +29,11 @@ type turnDetectorThreshold interface {
 }
 
 type AudioTurnResult struct {
-	Probability float64
-	InferenceMs float64
-	IsComplete  bool
+	Probability      float64
+	InferenceMs      float64
+	InferenceMetrics *telemetry.EOTInferenceMetrics // Optional per-request metrics for the session that owns this stream.
+	DetectionDelay   *float64                       // Seconds from latest input audio creation to prediction receipt, when supplied.
+	IsComplete       bool
 }
 
 type AudioTurnDetector interface {

@@ -75,12 +75,21 @@ func TestCavosSmartTurnStreamPredictsRetainedAudio(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	firstTime := stream.(*cavosTurnStream).audio[0].CreatedAt
+	lastTime := stream.(*cavosTurnStream).audio[2].CreatedAt
 	if err := stream.DiscardAudio(step, 2*step); err != nil {
 		t.Fatal(err)
 	}
 	result, err := stream.Predict(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	m := result.InferenceMetrics
+	if firstTime.IsZero() || lastTime.IsZero() || result.DetectionDelay == nil || m == nil ||
+		m.DetectionDelay != m.Timestamp.Sub(lastTime).Seconds() || m.TotalDuration != m.Timestamp.Sub(firstTime).Seconds() ||
+		*result.DetectionDelay != m.DetectionDelay || m.PredictionDuration != .012 || *m.NumRequests != 1 ||
+		m.Metadata.ModelProvider != "cavos" || m.Metadata.ModelName != stream.Model() {
+		t.Fatalf("unexpected timing: result=%+v metrics=%+v", result, m)
 	}
 	if !result.IsComplete || result.Probability != .5 || result.InferenceMs != 12 {
 		t.Fatalf("prediction = %+v, want server completion verdict", result)
@@ -194,10 +203,10 @@ func TestCavosSmartTurnStreamBufferBoundaries(t *testing.T) {
 		}
 		frame.Data[0] = 0xff // retained samples must not alias caller memory
 	}
-	if len(s.audio) != 2 || s.audio[0].start != 500*time.Millisecond {
+	if len(s.audio) != 2 || s.audio[0].Start != 500*time.Millisecond {
 		t.Fatalf("bounded audio = %+v, want last second", s.audio)
 	}
-	if s.audio[0].samples[0] != float32(1000)/32768 {
+	if s.audio[0].Samples[0] != float32(1000)/32768 {
 		t.Fatal("retained audio changed with caller frame")
 	}
 	if err := stream.Reset(750 * time.Millisecond); err != nil {
@@ -206,7 +215,7 @@ func TestCavosSmartTurnStreamBufferBoundaries(t *testing.T) {
 	if err := stream.DiscardAudio(800*time.Millisecond, 1250*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.audio) != 2 || s.audio[0].start != 750*time.Millisecond || len(s.audio[0].samples) != 800 || s.audio[1].start != 1250*time.Millisecond || len(s.audio[1].samples) != 4000 {
+	if len(s.audio) != 2 || s.audio[0].Start != 750*time.Millisecond || len(s.audio[0].Samples) != 800 || s.audio[1].Start != 1250*time.Millisecond || len(s.audio[1].Samples) != 4000 {
 		t.Fatalf("retained audio = %+v, want [750,800) and [1250,1500) ms", s.audio)
 	}
 	if stream.SupportsLanguage("xx") || !stream.SupportsLanguage("en-US") || stream.Model() != "smart-turn-v3.2" || stream.Provider() != "cavos" || stream.PredictionTimeout() != time.Second {

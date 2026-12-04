@@ -169,10 +169,13 @@ func (r *turnDetectorRuntime) vadEvent(a *AgentActivity, ev *vad.VADEvent, origi
 		r.request = request
 		stream := r.stream
 		go func() {
-			defer close(request.done)
 			request.result, request.err = stream.Predict(ctx)
 			if request.err == nil && (math.IsNaN(request.result.Probability) || math.IsInf(request.result.Probability, 0) || request.result.Probability < 0 || request.result.Probability > 1) {
 				request.err = errors.New("invalid turn probability")
+			}
+			close(request.done)
+			if request.err == nil && request.result.InferenceMetrics != nil {
+				a.Session.EmitMetricsCollected(request.result.InferenceMetrics)
 			}
 		}()
 	}
@@ -346,6 +349,9 @@ func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language 
 	attrs := []attribute.KeyValue{attribute.Float64(telemetry.AttrEOUDelay, delay), attribute.String(telemetry.AttrEOULanguage, language), attribute.Float64(telemetry.AttrEOUUnlikelyThreshold, threshold), attribute.Bool(telemetry.AttrEOUFromCache, cached), attribute.String("gen_ai.request.model", stream.Model()), attribute.String("gen_ai.provider.name", stream.Provider())}
 	if ok {
 		attrs = append(attrs, attribute.Float64(telemetry.AttrEOUProbability, result.Probability), attribute.Float64(telemetry.AttrEOUInferenceDuration, result.InferenceMs/1000))
+		if result.DetectionDelay != nil {
+			attrs = append(attrs, attribute.Float64(telemetry.AttrEOUDetectionDelay, *result.DetectionDelay))
+		}
 		r.mu.Lock()
 		emit := r.generation == generation && !request.observed
 		if emit {

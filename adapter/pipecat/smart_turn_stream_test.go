@@ -7,8 +7,10 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/cavos-io/rtp-agent/core/agent"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 )
 
@@ -132,7 +134,7 @@ func TestSmartTurnStreamBoundsAndValidation(t *testing.T) {
 	}
 	count := 0
 	for _, chunk := range s.audio {
-		count += len(chunk.samples)
+		count += len(chunk.Samples)
 	}
 	if count != 128000 {
 		t.Fatalf("buffer samples %d", count)
@@ -147,4 +149,58 @@ func TestSmartTurnStreamBoundsAndValidation(t *testing.T) {
 	if err := s.PushAudio(stereo, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestSmartTurnStreamPredictionTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered, finish := make(chan struct{}), make(chan struct{})
+		d := NewSmartTurn(WithProbabilityEstimator(func(context.Context, []float32) (float64, error) {
+			close(entered)
+			<-finish
+			return .1, nil
+		}))
+		defer d.Close()
+		stream, err := d.Stream(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		push := func(at int) {
+			t.Helper()
+			if err := stream.PushAudio(turnFrame(1, 2), sampleDuration(at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		push(0)
+		time.Sleep(time.Second)
+		push(2)
+		time.Sleep(2 * time.Second)
+		push(4)
+		// Keep only the tail of the first frame and remove the newest frame.
+		if err := stream.Reset(sampleDuration(1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.DiscardAudio(sampleDuration(4), sampleDuration(6)); err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan agent.AudioTurnResult, 1)
+		go func() {
+			result, err := stream.Predict(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			results <- result
+		}()
+		<-entered
+		time.Sleep(250 * time.Millisecond)
+		push(6)
+		close(finish)
+		result := <-results
+		m := result.InferenceMetrics
+		if result.DetectionDelay == nil || *result.DetectionDelay != 2.25 || m == nil ||
+			m.TotalDuration != 3.25 || m.DetectionDelay != *result.DetectionDelay || m.PredictionDuration != .25 ||
+			m.Metadata.ModelProvider != "pipecat" || m.Metadata.ModelName != stream.Model() || *m.NumRequests != 1 {
+			t.Fatalf("unexpected timing: result=%+v metrics=%+v", result, m)
+		}
+	})
 }

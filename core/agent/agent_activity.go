@@ -59,6 +59,10 @@ type realtimeInterrupter interface {
 	Interrupt() error
 }
 
+type eotMetricsCollector interface {
+	OnMetricsCollected(func(*telemetry.EOTInferenceMetrics)) func()
+}
+
 type llmMetricsCollector interface {
 	OnMetricsCollected(llm.LLMMetricsHandler) func()
 }
@@ -306,6 +310,12 @@ func (a *AgentActivity) startWithContext(ctx context.Context) {
 		a.Session.Logger().Errorw("failed to record initial agent configuration", err)
 	}
 	a.bindPipelineChatContext()
+	if collector, ok := a.Agent.TurnDetector.(eotMetricsCollector); ok {
+		unsubscribe := collector.OnMetricsCollected(func(metrics *telemetry.EOTInferenceMetrics) {
+			a.OnMetricsCollected(metrics)
+		})
+		a.providerUnsubscribes = append(a.providerUnsubscribes, unsubscribe)
+	}
 	if a.Session != nil && a.Session.LLM != nil {
 		if collector, ok := a.Session.LLM.(llmMetricsCollector); ok {
 			unsubscribe := collector.OnMetricsCollected(func(metrics *telemetry.LLMMetrics) {

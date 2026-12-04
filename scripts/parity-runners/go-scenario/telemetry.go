@@ -18,7 +18,12 @@ import (
 
 func runTelemetryUsage(input json.RawMessage) (any, error) {
 	var payload struct {
-		Mode string `json:"mode"`
+		Mode        string `json:"mode"`
+		EOTRequests []struct {
+			Provider    string `json:"provider"`
+			Model       string `json:"model"`
+			NumRequests *int   `json:"num_requests"`
+		} `json:"eot_requests"`
 	}
 	if err := json.Unmarshal(input, &payload); err != nil {
 		return nil, err
@@ -140,6 +145,12 @@ func runTelemetryUsage(input json.RawMessage) (any, error) {
 			NumRequests: 5,
 			Metadata:    &lktelemetry.Metadata{ModelProvider: "livekit", ModelName: "adaptive"},
 		})
+		for _, request := range payload.EOTRequests {
+			collector.Collect(&lktelemetry.EOTInferenceMetrics{
+				NumRequests: request.NumRequests,
+				Metadata:    &lktelemetry.Metadata{ModelProvider: request.Provider, ModelName: request.Model},
+			})
+		}
 		return telemetryResult(mode, sortedModelUsageEvents(collector.Flatten())), nil
 	default:
 		return nil, fmt.Errorf("unknown telemetry mode %q", mode)
@@ -196,6 +207,14 @@ func sortedModelUsageEvents(usage []lktelemetry.ModelUsage) []map[string]any {
 				"input_tokens":   typed.InputTokens,
 				"output_tokens":  typed.OutputTokens,
 				"audio_duration": fmt.Sprintf("%g", typed.AudioDuration),
+			})
+		case *lktelemetry.EOTModelUsage:
+			events = append(events, map[string]any{
+				"name":           "model_usage",
+				"type":           typed.GetType(),
+				"provider":       typed.Provider,
+				"model":          typed.Model,
+				"total_requests": typed.TotalRequests,
 			})
 		case *lktelemetry.InterruptionModelUsage:
 			events = append(events, map[string]any{

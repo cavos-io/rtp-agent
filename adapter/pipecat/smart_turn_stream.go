@@ -36,16 +36,12 @@ func (s *SmartTurn) Stream(ctx context.Context) (agent.TurnDetectorStream, error
 	return &smartTurnStream{detector: s, ctx: ctx, cancel: cancel}, nil
 }
 
-type smartTurnAudio struct {
-	start   time.Duration
-	samples []float32
-}
 type smartTurnStream struct {
 	detector   *SmartTurn
 	ctx        context.Context
 	cancel     context.CancelFunc
 	mu         sync.Mutex
-	audio      []smartTurnAudio
+	audio      []agent.TurnAudioChunk
 	ended      bool
 	closed     bool
 	predicting sync.WaitGroup
@@ -78,6 +74,7 @@ func (s *smartTurnStream) PushAudio(frame *model.AudioFrame, start time.Duration
 	if start < 0 {
 		return errors.New("negative smart turn audio position")
 	}
+	createdAt := time.Now()
 	f, err := audio.ResampleAudioFrame(frame, defaultSmartTurnSampleRate)
 	if err != nil {
 		return err
@@ -92,7 +89,7 @@ func (s *smartTurnStream) PushAudio(frame *model.AudioFrame, start time.Duration
 		}
 		samples[i] = sum / (32768 * float32(channels))
 	}
-	s.audio = append(s.audio, smartTurnAudio{start, samples})
+	s.audio = append(s.audio, agent.TurnAudioChunk{Start: start, CreatedAt: createdAt, Samples: samples})
 	end := start + sampleDuration(len(samples))
 	s.discardLocked(0, max(0, end-defaultSmartTurnWindowSec*time.Second))
 	return nil
@@ -107,23 +104,23 @@ func (s *smartTurnStream) discardLocked(start, end time.Duration) {
 	if end <= start {
 		return
 	}
-	kept := make([]smartTurnAudio, 0, len(s.audio))
+	kept := make([]agent.TurnAudioChunk, 0, len(s.audio))
 	for _, chunk := range s.audio {
-		stop := chunk.start + sampleDuration(len(chunk.samples))
-		if stop <= start || chunk.start >= end {
+		stop := chunk.Start + sampleDuration(len(chunk.Samples))
+		if stop <= start || chunk.Start >= end {
 			kept = append(kept, chunk)
 			continue
 		}
-		if chunk.start < start {
-			n := min(len(chunk.samples), max(0, sampleIndex(start-chunk.start)))
+		if chunk.Start < start {
+			n := min(len(chunk.Samples), max(0, sampleIndex(start-chunk.Start)))
 			if n > 0 {
-				kept = append(kept, smartTurnAudio{chunk.start, chunk.samples[:n]})
+				kept = append(kept, agent.TurnAudioChunk{Start: chunk.Start, CreatedAt: chunk.CreatedAt, Samples: chunk.Samples[:n]})
 			}
 		}
 		if stop > end {
-			n := min(len(chunk.samples), max(0, sampleIndex(end-chunk.start)))
-			if n < len(chunk.samples) {
-				kept = append(kept, smartTurnAudio{chunk.start + sampleDuration(n), chunk.samples[n:]})
+			n := min(len(chunk.Samples), max(0, sampleIndex(end-chunk.Start)))
+			if n < len(chunk.Samples) {
+				kept = append(kept, agent.TurnAudioChunk{Start: chunk.Start + sampleDuration(n), CreatedAt: chunk.CreatedAt, Samples: chunk.Samples[n:]})
 			}
 		}
 	}
@@ -148,10 +145,7 @@ func (s *smartTurnStream) Predict(ctx context.Context) (agent.AudioTurnResult, e
 		s.mu.Unlock()
 		return agent.AudioTurnResult{}, io.ErrClosedPipe
 	}
-	var samples []float32
-	for _, chunk := range s.audio {
-		samples = append(samples, chunk.samples...)
-	}
+	samples, firstFrame, lastFrame := agent.SnapshotTurnAudio(s.audio, s.detector.sampleRate*s.detector.windowSec)
 	s.predicting.Add(1)
 	s.mu.Unlock()
 	defer s.predicting.Done()
@@ -159,12 +153,16 @@ func (s *smartTurnStream) Predict(ctx context.Context) (agent.AudioTurnResult, e
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	defer cancel()
-	started := time.Now()
-	result, err := s.detector.PredictEndpoint(ctx, samples)
+	result, predictionDuration, err := s.detector.predictEndpoint(ctx, samples)
 	if err != nil {
 		return agent.AudioTurnResult{}, err
 	}
-	return agent.AudioTurnResult{Probability: result.Probability, IsComplete: result.Prediction == SmartTurnComplete, InferenceMs: float64(time.Since(started)) / float64(time.Millisecond)}, nil
+	out := agent.AudioTurnResult{
+		Probability: result.Probability, IsComplete: result.Prediction == SmartTurnComplete,
+		InferenceMs: float64(predictionDuration) / float64(time.Millisecond),
+	}
+	out.RecordInferenceTiming(s, firstFrame, lastFrame, time.Now())
+	return out, nil
 }
 func (s *smartTurnStream) EndInput() error {
 	s.mu.Lock()

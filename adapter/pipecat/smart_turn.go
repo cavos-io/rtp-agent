@@ -66,43 +66,50 @@ func NewSmartTurn(opts ...SmartTurnOption) *SmartTurn {
 }
 
 func (s *SmartTurn) PredictEndpoint(ctx context.Context, audio []float32) (SmartTurnResult, error) {
+	result, _, err := s.predictEndpoint(ctx, audio)
+	return result, err
+}
+
+func (s *SmartTurn) predictEndpoint(ctx context.Context, audio []float32) (SmartTurnResult, time.Duration, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return SmartTurnResult{}, err
+		return SmartTurnResult{}, 0, err
 	}
 	if s == nil {
-		return SmartTurnResult{}, errors.New("pipecat smart turn detector is nil")
+		return SmartTurnResult{}, 0, errors.New("pipecat smart turn detector is nil")
 	}
 	if s.estimator == nil {
-		return SmartTurnResult{}, errors.New("pipecat smart turn probability estimator is not configured")
+		return SmartTurnResult{}, 0, errors.New("pipecat smart turn probability estimator is not configured")
 	}
 	select {
 	case s.gate <- struct{}{}:
 	case <-ctx.Done():
-		return SmartTurnResult{}, ctx.Err()
+		return SmartTurnResult{}, 0, ctx.Err()
 	}
 	defer func() { <-s.gate }()
 	s.lifecycleMu.Lock()
 	closed := s.closed
 	s.lifecycleMu.Unlock()
 	if closed {
-		return SmartTurnResult{}, errors.New("smart turn detector closed")
+		return SmartTurnResult{}, 0, errors.New("smart turn detector closed")
 	}
 	window := SmartTurnAudioWindow(audio, s.windowSec, s.sampleRate)
+	started := time.Now()
 	probability, err := s.estimator(ctx, window)
+	duration := time.Since(started)
 	if err != nil {
-		return SmartTurnResult{}, err
+		return SmartTurnResult{}, 0, err
 	}
 	if math.IsNaN(probability) || math.IsInf(probability, 0) || probability < 0 || probability > 1 {
-		return SmartTurnResult{}, fmt.Errorf("pipecat smart turn probability is not finite: %v", probability)
+		return SmartTurnResult{}, 0, fmt.Errorf("pipecat smart turn probability is not finite: %v", probability)
 	}
 	result := SmartTurnResult{Probability: probability, Prediction: SmartTurnIncomplete}
 	if probability > 0.5 {
 		result.Prediction = SmartTurnComplete
 	}
-	return result, nil
+	return result, duration, nil
 }
 
 func (s *SmartTurn) PredictFrame(ctx context.Context, frame *model.AudioFrame) (SmartTurnResult, error) {

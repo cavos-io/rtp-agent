@@ -71,6 +71,7 @@ const (
 	AttrEOUResumeCount       = "lk.eou.resume_count"
 	AttrEOUFromCache         = "lk.eou.from_cache"
 	AttrEOUFallback          = "lk.eou.fallback"
+	AttrEOUDetectionDelay    = "lk.eou.detection_delay"
 	AttrEOUInferenceDuration = "lk.eou.inference_duration"
 	AttrEOUProbability       = "lk.eou.probability"
 	AttrEOUUnlikelyThreshold = "lk.eou.unlikely_threshold"
