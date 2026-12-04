@@ -5725,16 +5725,18 @@ func TestAgentActivityFinalWithoutVADEpochFlagsStaleSpeechAnchor(t *testing.T) {
 			agent.activity = activity
 			session.activity = activity
 
-			activity.appendSpeechEpoch(time.Now().Add(-3*time.Second), false)
-			activity.stampEpochStopped(time.Now().Add(-2 * time.Second))
+			activity.falseInterruptionMu.Lock()
+			activity.userTurnSeq = 1
+			activity.falseInterruptionMu.Unlock()
 			activity.userTurnMu.Lock()
-			activity.consumeEpochForFinalLocked()
+			activity.finalSpeechSeq = 1
 			activity.userTurnMu.Unlock()
 			activity.userSpeechStartedAt = time.Now().Add(-3 * time.Second)
 			activity.userSpeechStoppedAt = time.Now().Add(-2 * time.Second)
 			if tc.vadSpeech {
-				activity.appendSpeechEpoch(time.Now().Add(-time.Second), false)
-				activity.stampEpochStopped(time.Now().Add(-500 * time.Millisecond))
+				activity.falseInterruptionMu.Lock()
+				activity.userTurnSeq = 2
+				activity.falseInterruptionMu.Unlock()
 			}
 
 			activity.OnFinalTranscript(final("halo"))
