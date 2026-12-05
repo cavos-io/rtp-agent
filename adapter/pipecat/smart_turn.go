@@ -34,16 +34,48 @@ type SmartTurnResult struct {
 type ProbabilityEstimator func(context.Context, []float32) (float64, error)
 
 type SmartTurn struct {
-	lifecycleMu sync.Mutex
-	closed      bool
-	gate        chan struct{}
-	closeRunner func() error
-	estimator   ProbabilityEstimator
-	sampleRate  int
-	windowSec   int
+	unlikelyThreshold  float64
+	minSilenceDuration time.Duration
+	predictionTimeout  time.Duration
+	lifecycleMu        sync.Mutex
+	closed             bool
+	gate               chan struct{}
+	closeRunner        func() error
+	estimator          ProbabilityEstimator
+	sampleRate         int
+	windowSec          int
 }
 
 type SmartTurnOption func(*SmartTurn)
+
+// WithMinSilenceDuration sets the silence required before requesting a prediction.
+// The default is 200 ms. Non-positive durations are ignored.
+func WithMinSilenceDuration(duration time.Duration) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if duration > 0 {
+			s.minSilenceDuration = duration
+		}
+	}
+}
+
+// WithPredictionTimeout sets the streaming prediction budget enforced by the agent.
+// The default is one second. Non-positive timeouts are ignored.
+func WithPredictionTimeout(timeout time.Duration) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if timeout > 0 {
+			s.predictionTimeout = timeout
+		}
+	}
+}
+
+// WithUnlikelyThreshold sets the completion cutoff for probabilities in [0, 1].
+func WithUnlikelyThreshold(threshold float64) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if threshold >= 0 && threshold <= 1 {
+			s.unlikelyThreshold = threshold
+		}
+	}
+}
 
 func WithProbabilityEstimator(estimator ProbabilityEstimator) SmartTurnOption {
 	return func(s *SmartTurn) {
@@ -53,9 +85,12 @@ func WithProbabilityEstimator(estimator ProbabilityEstimator) SmartTurnOption {
 
 func NewSmartTurn(opts ...SmartTurnOption) *SmartTurn {
 	detector := &SmartTurn{
-		gate:       make(chan struct{}, 1),
-		sampleRate: defaultSmartTurnSampleRate,
-		windowSec:  defaultSmartTurnWindowSec,
+		unlikelyThreshold:  0.5,
+		minSilenceDuration: 200 * time.Millisecond,
+		predictionTimeout:  time.Second,
+		gate:               make(chan struct{}, 1),
+		sampleRate:         defaultSmartTurnSampleRate,
+		windowSec:          defaultSmartTurnWindowSec,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -106,7 +141,7 @@ func (s *SmartTurn) predictEndpoint(ctx context.Context, audio []float32) (Smart
 		return SmartTurnResult{}, 0, fmt.Errorf("pipecat smart turn probability is not finite: %v", probability)
 	}
 	result := SmartTurnResult{Probability: probability, Prediction: SmartTurnIncomplete}
-	if probability > 0.5 {
+	if probability > s.unlikelyThreshold {
 		result.Prediction = SmartTurnComplete
 	}
 	return result, duration, nil

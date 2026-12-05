@@ -14,8 +14,8 @@ import (
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 )
 
-func (*SmartTurn) Capabilities() agent.TurnDetectorCapabilities {
-	return agent.TurnDetectorCapabilities{Input: agent.TurnDetectorInputAudio, MinSilenceDuration: 200 * time.Millisecond}
+func (s *SmartTurn) Capabilities() agent.TurnDetectorCapabilities {
+	return agent.TurnDetectorCapabilities{Input: agent.TurnDetectorInputAudio, MinSilenceDuration: s.minSilenceDuration}
 }
 func (s *SmartTurn) Stream(ctx context.Context) (agent.TurnDetectorStream, error) {
 	if s == nil || s.gate == nil {
@@ -47,10 +47,12 @@ type smartTurnStream struct {
 	predicting sync.WaitGroup
 }
 
-func (*smartTurnStream) Model() string                            { return "smart-turn-v3.2" }
-func (*smartTurnStream) Provider() string                         { return "pipecat" }
-func (*smartTurnStream) PredictionTimeout() time.Duration         { return time.Second }
-func (*smartTurnStream) UnlikelyThreshold(string) (float64, bool) { return .5, true }
+func (*smartTurnStream) Model() string                      { return "smart-turn-v3.2" }
+func (*smartTurnStream) Provider() string                   { return "pipecat" }
+func (s *smartTurnStream) PredictionTimeout() time.Duration { return s.detector.predictionTimeout }
+func (s *smartTurnStream) UnlikelyThreshold(string) (float64, bool) {
+	return s.detector.unlikelyThreshold, true
+}
 func (*smartTurnStream) SupportsLanguage(language string) bool {
 	language = strings.ToLower(strings.Split(strings.ReplaceAll(language, "_", "-"), "-")[0])
 	switch language {

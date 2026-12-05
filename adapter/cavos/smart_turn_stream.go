@@ -42,10 +42,15 @@ func (s *SmartTurn) Stream(ctx context.Context) (agent.TurnDetectorStream, error
 	return &cavosTurnStream{detector: s, ctx: streamCtx, cancel: cancel}, nil
 }
 
-func (*cavosTurnStream) Model() string                            { return "smart-turn-v3.2" }
-func (*cavosTurnStream) Provider() string                         { return "cavos" }
-func (*cavosTurnStream) PredictionTimeout() time.Duration         { return time.Second }
-func (*cavosTurnStream) UnlikelyThreshold(string) (float64, bool) { return .5, true }
+func (*cavosTurnStream) Model() string                      { return "smart-turn-v3.2" }
+func (*cavosTurnStream) Provider() string                   { return "cavos" }
+func (s *cavosTurnStream) PredictionTimeout() time.Duration { return s.detector.predictionTimeout }
+func (s *cavosTurnStream) UnlikelyThreshold(string) (float64, bool) {
+	if s.detector.unlikelyThreshold != nil {
+		return *s.detector.unlikelyThreshold, true
+	}
+	return .5, true
+}
 func (*cavosTurnStream) SupportsLanguage(language string) bool {
 	language = strings.ToLower(strings.Split(strings.ReplaceAll(language, "_", "-"), "-")[0])
 	switch language {
