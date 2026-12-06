@@ -294,13 +294,15 @@ func detectorSupportsLanguage(d TurnDetector, language string) bool {
 
 // claim atomically consumes this audio generation before any newer speech or
 // other endpointing request can clear/commit it. User hooks run after the claim.
-func (r *turnDetectorRuntime) claim(a *AgentActivity, generation uint64, ctx context.Context, clear func()) bool {
+func (r *turnDetectorRuntime) claim(a *AgentActivity, generation uint64, ctx context.Context, clear func() bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ctx.Err() != nil || r.owner != a || r.generation != generation || r.speaking {
 		return false
 	}
-	clear()
+	if !clear() {
+		return false
+	}
 	r.cancelLocked()
 	boundary := r.segmentEnd
 	if boundary == 0 {

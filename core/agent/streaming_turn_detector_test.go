@@ -295,7 +295,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 				a.ClearUserTurn()
 			case "commit":
 				generation, _, _ := a.Session.turnStream.snapshot(a)
-				if !a.Session.turnStream.claim(a, generation, context.Background(), func() {}) {
+				if !a.Session.turnStream.claim(a, generation, context.Background(), func() bool { return true }) {
 					t.Fatal("timeout prevented commit")
 				}
 			case "backchannel":
@@ -452,7 +452,7 @@ func TestStreamingTurnResetDiscardAndHandoff(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("old request still live")
 	}
-	if a.Session.turnStream.claim(a, generation, context.Background(), func() { t.Fatal("stale clear") }) {
+	if a.Session.turnStream.claim(a, generation, context.Background(), func() bool { t.Fatal("stale clear"); return true }) {
 		t.Fatal("stale claim")
 	}
 	other := &fakeStreamDetector{}
@@ -474,16 +474,16 @@ func TestStreamingTurnCommitRejectsNewSpeech(t *testing.T) {
 	turnVAD(a, vad.VADEventEndOfSpeech, 1.3, .1, .2)
 	old, _, _ := a.Session.turnStream.snapshot(a)
 	turnVAD(a, vad.VADEventStartOfSpeech, 1.4, .1, 0)
-	if a.Session.turnStream.claim(a, old, context.Background(), func() { t.Fatal("cleared newer turn") }) {
+	if a.Session.turnStream.claim(a, old, context.Background(), func() bool { t.Fatal("cleared newer turn"); return true }) {
 		t.Fatal("stale commit")
 	}
 	turnVAD(a, vad.VADEventEndOfSpeech, 1.8, .1, .3)
 	current, _, _ := a.Session.turnStream.snapshot(a)
 	cleared := false
-	if !a.Session.turnStream.claim(a, current, context.Background(), func() { cleared = true }) || !cleared {
+	if !a.Session.turnStream.claim(a, current, context.Background(), func() bool { cleared = true; return true }) || !cleared {
 		t.Fatal("current turn not committed")
 	}
-	if a.Session.turnStream.claim(a, current, context.Background(), func() { t.Fatal("double commit") }) {
+	if a.Session.turnStream.claim(a, current, context.Background(), func() bool { t.Fatal("double commit"); return true }) {
 		t.Fatal("double claim")
 	}
 }
@@ -724,7 +724,7 @@ func TestStreamingTurnModeChangeAndSyntheticEOS(t *testing.T) {
 	}
 	a.Session.turnStream.syntheticEnd(a)
 	generation, _, _ := a.Session.turnStream.snapshot(a)
-	if !a.Session.turnStream.claim(a, generation, context.Background(), func() {}) {
+	if !a.Session.turnStream.claim(a, generation, context.Background(), func() bool { return true }) {
 		t.Fatal("synthetic EOS prevented fallback commit")
 	}
 }

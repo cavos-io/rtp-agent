@@ -108,6 +108,7 @@ type EndOfTurnInfo struct {
 	FromInterimFallback bool
 
 	endpointingNotBefore time.Time
+	finalPrefixSeq       uint64
 	sttRequestIDs        []string
 	sttEvents            []sttTraceEvent
 	manualCommit         bool
@@ -2348,22 +2349,19 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		a.Session.Logger().Warnw("skipping zero-confidence final transcript", nil, "transcript", transcript)
 		return
 	}
-	if a.isInterimCommittedTurn() {
-		// This speech epoch was already force-committed from an interim transcript
-		// (CommitOnInterimWhenNoFinal); a final arriving after that is stale for
-		// turn-taking purposes. The transcript event above already surfaced it live
-		// — it must not re-trigger an interrupt or a second reply for an utterance
-		// the agent has already answered.
-		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
-		return
-	}
-
 	finalTranscriptAt := ev.ReceivedAt
 	if finalTranscriptAt.IsZero() {
 		finalTranscriptAt = time.Now()
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
 	a.userTurnMu.Lock()
+	if a.interimCommittedTurn {
+		a.userTurnMu.Unlock()
+		// The interim fallback already answered this speech epoch.
+		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
+		return
+	}
+
 	if sttOwnsTiming || a.userSpeechStoppedAt.IsZero() {
 		if ev.SpeechStartTime != nil && (a.userSpeechStartedAt.IsZero() || (sttOwnsTiming && !a.pendingUserTranscriptPresent)) {
 			if a.userTurnStartedAt.IsZero() || a.userTurnStartedAt.Equal(a.userSpeechStartedAt) {
@@ -2746,7 +2744,7 @@ func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.Sp
 	if a.adaptiveInterruptionActive() {
 		return false
 	}
-	if a == nil || ev == nil || len(ev.Alternatives) == 0 || a.userSpeechStartedAt.IsZero() {
+	if a == nil || ev == nil || len(ev.Alternatives) == 0 {
 		return false
 	}
 	alternative := ev.Alternatives[0]
@@ -2755,7 +2753,7 @@ func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.Sp
 	}
 	a.userTurnMu.Lock()
 	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() {
+	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() {
 		a.userTurnMu.Unlock()
 		return false
 	}
@@ -2773,7 +2771,7 @@ func (a *AgentActivity) shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev *stt.
 	if a.adaptiveInterruptionActive() {
 		return false
 	}
-	if a == nil || ev == nil || len(ev.Alternatives) == 0 || a.userSpeechStartedAt.IsZero() {
+	if a == nil || ev == nil || len(ev.Alternatives) == 0 {
 		return false
 	}
 	alternative := ev.Alternatives[0]
@@ -2782,7 +2780,7 @@ func (a *AgentActivity) shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev *stt.
 	}
 	a.userTurnMu.Lock()
 	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() {
+	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() {
 		a.userTurnMu.Unlock()
 		return false
 	}
@@ -4174,12 +4172,6 @@ func (a *AgentActivity) setInterimCommittedTurn(v bool) {
 	a.userTurnMu.Unlock()
 }
 
-func (a *AgentActivity) isInterimCommittedTurn() bool {
-	a.userTurnMu.Lock()
-	defer a.userTurnMu.Unlock()
-	return a.interimCommittedTurn
-}
-
 func (a *AgentActivity) pendingFinalEndOfTurnInfo() EndOfTurnInfo {
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
@@ -4188,6 +4180,7 @@ func (a *AgentActivity) pendingFinalEndOfTurnInfo() EndOfTurnInfo {
 	switch {
 	case a.pendingUserTranscriptPresent:
 		info = EndOfTurnInfo{
+			finalPrefixSeq:        a.finalTranscriptSeq,
 			NewTranscript:         a.pendingUserTranscript,
 			Language:              a.pendingUserLanguage,
 			TranscriptConfidence:  a.pendingTranscriptConfidence,
@@ -4557,6 +4550,24 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			return
 		}
 
+		// A segment final can precede an interim for the rest of the same
+		// utterance. Give that continuation until the speech-end deadline.
+		checkPrefix := info.finalPrefixSeq != 0 && a.vadBasedTurnDetection()
+		transcript := info.NewTranscript
+		if checkPrefix {
+			a.userTurnMu.Lock()
+			hasSuffix := strings.TrimSpace(a.pendingInterimTranscript) != ""
+			a.userTurnMu.Unlock()
+			if hasSuffix {
+				if !waitEndpointing(ctx, maxDelay-time.Since(anchor).Seconds()) {
+					return
+				}
+				a.userTurnMu.Lock()
+				transcript = strings.TrimSpace(transcript + " " + a.pendingInterimTranscript)
+				a.userTurnMu.Unlock()
+			}
+		}
+
 		if ctx.Err() != nil || (stream != nil && !a.Session.turnStream.current(a, generation)) {
 			return
 		}
@@ -4571,7 +4582,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		a.queueMu.Lock()
 		currentSpeech := a.currentSpeech
 		a.queueMu.Unlock()
-		if a.shouldSkipShortInterruption(currentSpeech, info.NewTranscript) {
+		if a.shouldSkipShortInterruption(currentSpeech, transcript) {
 			a.turnTelemetry.notCommitted(info.eouTrace)
 			a.cancelPreemptiveGeneration()
 			return
@@ -4582,35 +4593,43 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			timeToUnixSeconds(time.Now()),
 		)
 		info.EndOfTurnDelaySet = validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt)
-		if info.FromInterimFallback {
-			// A final for this speech epoch may still arrive late (that's the
-			// whole reason we fell back). Mark the epoch so OnFinalTranscript
-			// treats it as informational only, instead of re-triggering an
-			// interrupt/second reply for an utterance already committed here.
-			// Reset on the next onStartOfSpeech (new epoch).
-			a.setInterimCommittedTurn(true)
-		}
-
-		a.userTurnMu.Lock()
-		if len(a.pendingSTTRequestIDs) > 0 {
-			info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
-		}
-		a.userTurnMu.Unlock()
 		a.eouMu.Lock()
 		current := a.eouDone == done && ctx.Err() == nil
 		if !current {
 			a.eouMu.Unlock()
 			return
 		}
-		claimTurn := func() { info.sttEvents = a.clearPendingUserTurn() }
+		claimTurn := func() bool {
+			a.userTurnMu.Lock()
+			defer a.userTurnMu.Unlock()
+			if checkPrefix {
+				if !a.pendingUserTranscriptPresent || a.finalTranscriptSeq != info.finalPrefixSeq {
+					return false
+				}
+				if suffix := strings.TrimSpace(a.pendingInterimTranscript); suffix != "" {
+					info.NewTranscript += " " + suffix
+					info.FromInterimFallback = true
+				}
+			}
+			if info.FromInterimFallback {
+				a.interimCommittedTurn = true
+			}
+			if len(a.pendingSTTRequestIDs) > 0 {
+				info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
+			}
+			a.sttFlushRequested.Store(false)
+			info.sttEvents = a.clearPendingUserTurnLocked()
+			return true
+		}
 		if stream != nil {
 			if !a.Session.turnStream.claim(a, generation, ctx, claimTurn) {
 				a.eouMu.Unlock()
 				return
 			}
 			info.detectorCommitted = true
-		} else {
-			claimTurn()
+		} else if !claimTurn() {
+			a.eouMu.Unlock()
+			return
 		}
 		a.eouMu.Unlock()
 		if _, err := a.completeUserTurn(a.ctx, info); err != nil {
