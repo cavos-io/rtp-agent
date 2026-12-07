@@ -9,6 +9,15 @@ import (
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
+	"github.com/cavos-io/rtp-agent/core/tts"
+)
+
+type timedTextSource int
+
+const (
+	timedTextUndecided timedTextSource = iota
+	timedTextWords
+	timedTextPaced
 )
 
 // TranscriptSynchronizer drip-feeds text to match the playout speed of audio.
@@ -27,6 +36,15 @@ type TranscriptSynchronizer struct {
 	playedFor      func() time.Duration // when set, the transport's clock: from first write, pauses excluded
 	yieldedTextDur time.Duration
 	speakingRate   float64 // syllables per second
+
+	expectTimed bool
+	timedSource timedTextSource
+	timedWords  []tts.TimedString
+	lastStart   float64
+	maxEnd      float64
+	timeOffset  float64
+	shadow      string
+	fallback    string
 
 	closed      bool
 	interrupted bool
@@ -98,6 +116,69 @@ func (s *TranscriptSynchronizer) EventCh() <-chan string {
 	return s.eventCh
 }
 
+func (s *TranscriptSynchronizer) ExpectTimedText() {
+	s.mu.Lock()
+	s.expectTimed = true
+	s.mu.Unlock()
+}
+
+func (s *TranscriptSynchronizer) PushTimedText(ts tts.TimedString) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.expectTimed || s.interrupted || ts.Text == "" {
+		return
+	}
+	timed := ts.EndTime > ts.StartTime
+	switch s.timedSource {
+	case timedTextUndecided:
+		if !timed {
+			s.paceTTSTextLocked(ts.Text, "untimed_tts_text")
+			return
+		}
+		s.timedSource = timedTextWords
+		s.textBuffer, s.shadow = "", ""
+		s.lastStart, s.maxEnd = ts.StartTime, ts.EndTime
+		s.timedWords = append(s.timedWords, ts)
+	case timedTextWords:
+		if !timed {
+			ts.StartTime = max(ts.StartTime+s.timeOffset, s.lastStart)
+			s.timedWords = append(s.timedWords, ts)
+			return
+		}
+		if ts.StartTime+s.timeOffset < s.lastStart {
+			s.timeOffset = s.maxEnd
+			s.fallback = "timing_backwards"
+		}
+		ts.StartTime += s.timeOffset
+		ts.EndTime += s.timeOffset
+		s.lastStart, s.maxEnd = ts.StartTime, max(s.maxEnd, ts.EndTime)
+		s.timedWords = append(s.timedWords, ts)
+	case timedTextPaced:
+		s.textBuffer += ts.Text
+	}
+}
+
+func (s *TranscriptSynchronizer) paceTTSTextLocked(text, reason string) {
+	s.timedSource = timedTextPaced
+	s.fallback = reason
+	s.textBuffer, s.shadow = text, ""
+	s.yieldedTextDur = 0
+}
+
+func (s *TranscriptSynchronizer) TimedTextFallback() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fallback
+}
+
+func joinTimedText(words []tts.TimedString) string {
+	var b strings.Builder
+	for _, w := range words {
+		b.WriteString(w.Text)
+	}
+	return b.String()
+}
+
 // Interrupt immediately flushes the remaining text buffer to the event channel and stops syncing.
 // After Discard the buffer is dropped instead, so a killed sentence is never published.
 func (s *TranscriptSynchronizer) Interrupt() {
@@ -108,21 +189,45 @@ func (s *TranscriptSynchronizer) Interrupt() {
 	for {
 		select {
 		case text := <-s.textCh:
-			s.textBuffer += text
+			if s.timedSource == timedTextUndecided {
+				s.textBuffer += text
+			}
 		default:
-			if s.textBuffer != "" && !s.discarded {
+			if rest := s.remainingLocked(); rest != "" {
 				select {
-				case s.eventCh <- s.textBuffer:
+				case s.eventCh <- rest:
 				default:
 					select {
-					case s.eventCh <- s.textBuffer:
+					case s.eventCh <- rest:
 					case <-s.done():
 					}
 				}
 			}
-			s.textBuffer = ""
+			s.textBuffer, s.shadow, s.timedWords = "", "", nil
 			return
 		}
+	}
+}
+
+func (s *TranscriptSynchronizer) remainingLocked() string {
+	switch {
+	case s.timedSource == timedTextWords:
+		if s.discarded {
+			return ""
+		}
+		return joinTimedText(s.timedWords)
+	case s.expectTimed && s.timedSource == timedTextUndecided:
+		if s.fallback == "" {
+			s.fallback = "no_tts_text"
+		}
+		if s.discarded {
+			return s.shadow
+		}
+		return s.shadow + s.textBuffer
+	case s.discarded:
+		return ""
+	default:
+		return s.textBuffer
 	}
 }
 
@@ -189,7 +294,7 @@ func (s *TranscriptSynchronizer) run() {
 				return
 			}
 			s.mu.Lock()
-			if s.interrupted {
+			if s.interrupted || s.timedSource != timedTextUndecided {
 				s.mu.Unlock()
 				continue
 			}
@@ -213,74 +318,97 @@ func (s *TranscriptSynchronizer) run() {
 			}
 
 		case <-ticker.C:
-			s.mu.Lock()
-			if s.interrupted || s.textBuffer == "" {
-				s.mu.Unlock()
-				continue
-			}
-
-			// How much audio time has passed that hasn't been covered by text yet?
-			// Audio is pushed a whole provider chunk at a time, ahead of playout, so cap it by
-			// the playout clock: text must not run ahead of what the caller has heard.
-			var played time.Duration
-			if s.playedFor != nil {
-				played = s.playedFor()
-			} else if !s.audioStartedAt.IsZero() {
-				played = time.Since(s.audioStartedAt)
-			}
-			heard := min(s.playedAudioDur, played)
-			timeDebt := heard - s.yieldedTextDur
-			if timeDebt <= 0 {
-				s.mu.Unlock()
-				continue
-			}
-
-			// Calculate how many syllables we should emit for this time debt
-			syllablesToEmit := int(math.Max(1.0, timeDebt.Seconds()*s.speakingRate))
-
-			words := strings.Fields(s.textBuffer)
-			var toEmit string
-			var remaining string
-			var emittedSyllables int
-
-			for i, word := range words {
-				syl := countSyllables(word)
-				if emittedSyllables+syl > syllablesToEmit && toEmit != "" {
-					remaining = strings.Join(words[i:], " ")
-					// Preserve trailing spaces if the original had them
-					if strings.HasSuffix(s.textBuffer, " ") {
-						remaining += " "
-					}
-					break
-				}
-				toEmit += word + " "
-				emittedSyllables += syl
-			}
-
-			if toEmit == "" {
-				// Even the first word is too long, but we must emit something eventually
-				// If debt is very high (e.g. 1 sec), force emit
-				if timeDebt > time.Second {
-					toEmit = words[0] + " "
-					remaining = strings.Join(words[1:], " ")
-					emittedSyllables = countSyllables(words[0])
-				}
-			}
-
-			if toEmit != "" {
-				// Calculate estimated duration of what we just emitted
-				estDur := time.Duration(float64(emittedSyllables)/s.speakingRate*1000.0) * time.Millisecond
-				s.yieldedTextDur += estDur
-				s.textBuffer = remaining
-				s.mu.Unlock()
-
+			if toEmit := s.nextCaption(); toEmit != "" {
 				select {
 				case s.eventCh <- toEmit:
 				case <-s.done():
 				}
-			} else {
-				s.mu.Unlock()
 			}
 		}
 	}
+}
+
+func (s *TranscriptSynchronizer) heardLocked() time.Duration {
+	var played time.Duration
+	if s.playedFor != nil {
+		played = s.playedFor()
+	} else if !s.audioStartedAt.IsZero() {
+		played = time.Since(s.audioStartedAt)
+	}
+	return min(s.playedAudioDur, played)
+}
+
+func (s *TranscriptSynchronizer) nextCaption() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.interrupted {
+		return ""
+	}
+	heard := s.heardLocked()
+	if s.timedSource == timedTextWords {
+		n := 0
+		for heard > 0 && n < len(s.timedWords) && s.timedWords[n].StartTime <= heard.Seconds() {
+			n++
+		}
+		released := joinTimedText(s.timedWords[:n])
+		s.timedWords = s.timedWords[n:]
+		return released
+	}
+	toEmit := s.pacedLocked(heard)
+	if s.expectTimed && s.timedSource == timedTextUndecided {
+		s.shadow += toEmit
+		return ""
+	}
+	return toEmit
+}
+
+func (s *TranscriptSynchronizer) pacedLocked(heard time.Duration) string {
+	if s.textBuffer == "" {
+		return ""
+	}
+	// How much audio time has passed that hasn't been covered by text yet?
+	timeDebt := heard - s.yieldedTextDur
+	if timeDebt <= 0 {
+		return ""
+	}
+
+	// Calculate how many syllables we should emit for this time debt
+	syllablesToEmit := int(math.Max(1.0, timeDebt.Seconds()*s.speakingRate))
+
+	words := strings.Fields(s.textBuffer)
+	var toEmit string
+	var remaining string
+	var emittedSyllables int
+
+	for i, word := range words {
+		syl := countSyllables(word)
+		if emittedSyllables+syl > syllablesToEmit && toEmit != "" {
+			remaining = strings.Join(words[i:], " ")
+			// Preserve trailing spaces if the original had them
+			if strings.HasSuffix(s.textBuffer, " ") {
+				remaining += " "
+			}
+			break
+		}
+		toEmit += word + " "
+		emittedSyllables += syl
+	}
+
+	if toEmit == "" {
+		// Even the first word is too long, but we must emit something eventually
+		// If debt is very high (e.g. 1 sec), force emit
+		if timeDebt > time.Second && len(words) > 0 {
+			toEmit = words[0] + " "
+			remaining = strings.Join(words[1:], " ")
+			emittedSyllables = countSyllables(words[0])
+		}
+	}
+
+	if toEmit != "" {
+		// Calculate estimated duration of what we just emitted
+		estDur := time.Duration(float64(emittedSyllables)/s.speakingRate*1000.0) * time.Millisecond
+		s.yieldedTextDur += estDur
+		s.textBuffer = remaining
+	}
+	return toEmit
 }

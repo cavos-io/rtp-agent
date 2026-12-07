@@ -388,6 +388,7 @@ type RoomIO struct {
 	playbackFinishedCount        int
 	playbackPosition             time.Duration
 	playbackStartedAt            time.Time
+	playbackPaused               time.Duration
 	playbackAudioFrames          int
 	playbackAudioBytes           int
 	playbackAudioEncoded         int
@@ -408,6 +409,7 @@ type RoomIO struct {
 	nextRoomEventListenerID      uint64
 
 	audioOutputPaused        bool
+	audioOutputPausedAt      time.Time
 	audioOutputWaiters       []chan audioOutputWaitResult
 	audioOutputCarry         []byte
 	audioOutputDeadline      time.Time
@@ -2519,8 +2521,22 @@ func (rio *RoomIO) PauseAudioOutput() {
 		return
 	}
 	rio.mu.Lock()
+	if !rio.audioOutputPaused {
+		rio.audioOutputPausedAt = time.Now()
+	}
 	rio.audioOutputPaused = true
 	rio.mu.Unlock()
+}
+
+func (rio *RoomIO) openPlaybackPauseLocked(now time.Time) time.Duration {
+	if rio.audioOutputPausedAt.IsZero() || rio.playbackStartedAt.IsZero() {
+		return 0
+	}
+	from := rio.audioOutputPausedAt
+	if from.Before(rio.playbackStartedAt) {
+		from = rio.playbackStartedAt
+	}
+	return max(now.Sub(from), 0)
 }
 
 func (rio *RoomIO) CanPauseAudioOutput() bool {
@@ -2532,6 +2548,8 @@ func (rio *RoomIO) ResumeAudioOutput() {
 		return
 	}
 	rio.mu.Lock()
+	rio.playbackPaused += rio.openPlaybackPauseLocked(time.Now())
+	rio.audioOutputPausedAt = time.Time{}
 	rio.audioOutputPaused = false
 	waiters := append([]chan audioOutputWaitResult{}, rio.audioOutputWaiters...)
 	rio.audioOutputWaiters = nil
@@ -2608,6 +2626,7 @@ func (rio *RoomIO) startPlayback() (PlaybackStartedEvent, []func(PlaybackStarted
 	rio.playbackTranscriptSet = rio.pendingPlaybackTranscriptSet
 	startedAt := time.Now()
 	rio.playbackStartedAt = startedAt
+	rio.playbackPaused = 0
 	ev := PlaybackStartedEvent{CreatedAt: startedAt}
 	handlers := append([]func(PlaybackStartedEvent){}, rio.playbackStartedHandlers...)
 	for _, subscriber := range rio.playbackStartSubscribers {
@@ -2735,7 +2754,8 @@ func (rio *RoomIO) finishPlayback(interrupted bool, synchronizedTranscript strin
 	playbackPosition := rio.playbackPosition
 	fullPlaybackPosition := playbackPosition
 	if interrupted && !rio.playbackStartedAt.IsZero() {
-		elapsed := time.Since(rio.playbackStartedAt)
+		now := time.Now()
+		elapsed := max(now.Sub(rio.playbackStartedAt)-rio.playbackPaused-rio.openPlaybackPauseLocked(now), 0)
 		if elapsed < playbackPosition {
 			playbackPosition = elapsed
 		}
@@ -2759,6 +2779,7 @@ func (rio *RoomIO) finishPlayback(interrupted bool, synchronizedTranscript strin
 	}
 	rio.playbackPosition = 0
 	rio.playbackStartedAt = time.Time{}
+	rio.playbackPaused = 0
 	rio.playbackAudioFrames = 0
 	rio.playbackAudioBytes = 0
 	rio.playbackAudioEncoded = 0
