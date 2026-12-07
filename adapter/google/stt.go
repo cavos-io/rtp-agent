@@ -1486,6 +1486,7 @@ type googleSTTStream struct {
 	internalErr                 error
 	restarting                  bool
 	replayBuffer                *googleSTTAudioReplayBuffer
+	resultClock                 googleSTTResultClock
 	done                        chan struct{}
 	doneOnce                    sync.Once
 }
@@ -1880,7 +1881,7 @@ func (s *googleSTTStream) readLoopV2() bool {
 		if resp.GetSpeechEventType() == speechv2pb.StreamingRecognizeResponse_SPEECH_EVENT_TYPE_UNSPECIFIED {
 			if len(resp.Results) > 0 {
 				s.acknowledgeFinalResultsV2(resp.Results)
-				data, eventType, ok := googleSpeechDataFromStreamingResultsV2(resp.Results, s.currentMinConfidence(), s.currentStartTimeOffset())
+				data, eventType, resultEnd, ok := googleSpeechDataFromStreamingResultsV2(resp.Results, s.currentMinConfidence(), s.currentStartTimeOffset())
 				if !ok {
 					continue
 				}
@@ -1888,8 +1889,9 @@ func (s *googleSTTStream) readLoopV2() bool {
 					s.resetTransientRestarts()
 				}
 				s.events <- &stt.SpeechEvent{
-					Type:         eventType,
-					Alternatives: []stt.SpeechData{data},
+					Type:          eventType,
+					Alternatives:  []stt.SpeechData{data},
+					SpeechEndTime: s.finalAudioEndV2(stream, resultEnd),
 				}
 				if eventType == stt.SpeechEventFinalTranscript && s.shouldRestartAfterMaxSessionV2(stream) {
 					if speechStarted {
@@ -1986,9 +1988,14 @@ func (s *googleSTTStream) replayBufferedFrames() error {
 		s.mu.Unlock()
 
 		for _, frame := range frames {
-			if err := sendGoogleSTTReplayFrame(stream, streamV2, frame); err != nil {
+			if err := sendGoogleSTTReplayFrame(stream, streamV2, frame.AudioFrame); err != nil {
 				return err
 			}
+			s.mu.Lock()
+			if streamV2 != nil && streamV2 == s.streamV2 {
+				s.resultClock.append(frame.AudioFrame, frame.receivedAt)
+			}
+			s.mu.Unlock()
 		}
 		replayed += len(frames)
 	}
@@ -2160,6 +2167,7 @@ func (s *googleSTTStream) restartStreamV2WithError(old speechv2pb.Speech_Streami
 		return false, nil
 	}
 	s.streamV2 = stream
+	s.resultClock = googleSTTResultClock{}
 	s.sessionConnectedAt = time.Now()
 	s.audioPushed = false
 	s.mu.Unlock()
@@ -2180,6 +2188,7 @@ func (s *googleSTTStream) restartFromV1ToV2WithError(old speechpb.Speech_Streami
 	}
 	s.stream = nil
 	s.streamV2 = stream
+	s.resultClock = googleSTTResultClock{}
 	s.sessionConnectedAt = time.Now()
 	s.audioPushed = false
 	s.mu.Unlock()
@@ -2409,19 +2418,23 @@ func googleSpeechDataFromStreamingResultsOffset(results []*speechpb.StreamingRec
 	return data, stt.SpeechEventInterimTranscript, true
 }
 
-func googleSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecognitionResult, minConfidence float64, startTimeOffset float64) (stt.SpeechData, stt.SpeechEventType, bool) {
+func googleSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecognitionResult, minConfidence float64, startTimeOffset float64) (stt.SpeechData, stt.SpeechEventType, time.Duration, bool) {
 	if len(results) == 0 {
-		return stt.SpeechData{}, "", false
+		return stt.SpeechData{}, "", 0, false
 	}
-	if data, handled, ok := googleFinalSpeechDataFromStreamingResultsV2(results, startTimeOffset); handled {
+	if data, result, ok := googleFinalSpeechDataFromStreamingResultsV2(results, startTimeOffset); result != nil {
 		if !ok {
-			return stt.SpeechData{}, "", false
+			return stt.SpeechData{}, "", 0, false
 		}
 		eventType := stt.SpeechEventInterimTranscript
 		if results[0].GetIsFinal() {
 			eventType = stt.SpeechEventFinalTranscript
 		}
-		return data, eventType, true
+		var resultEnd time.Duration
+		if eventType == stt.SpeechEventFinalTranscript && result.GetResultEndOffset().IsValid() {
+			resultEnd = result.GetResultEndOffset().AsDuration()
+		}
+		return data, eventType, resultEnd, true
 	}
 	var text string
 	var confidence float64
@@ -2439,11 +2452,11 @@ func googleSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecog
 		count++
 	}
 	if count == 0 || text == "" {
-		return stt.SpeechData{}, "", false
+		return stt.SpeechData{}, "", 0, false
 	}
 	confidence = confidence / float64(resultCount)
 	if confidence < minConfidence {
-		return stt.SpeechData{}, "", false
+		return stt.SpeechData{}, "", 0, false
 	}
 	data := stt.SpeechData{
 		Language:   googleStreamingResultLanguageV2(results[0]),
@@ -2452,7 +2465,7 @@ func googleSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecog
 		Words:      googleTimedStringsOffsetV2(words, startTimeOffset),
 	}
 	googleApplySpeechDataTimingV2(&data, words, startTimeOffset)
-	return data, stt.SpeechEventInterimTranscript, true
+	return data, stt.SpeechEventInterimTranscript, 0, true
 }
 
 func googleFinalSpeechDataFromStreamingResults(results []*speechpb.StreamingRecognitionResult, startTimeOffset float64) (stt.SpeechData, bool, bool) {
@@ -2477,7 +2490,7 @@ func googleFinalSpeechDataFromStreamingResults(results []*speechpb.StreamingReco
 	return stt.SpeechData{}, false, false
 }
 
-func googleFinalSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecognitionResult, startTimeOffset float64) (stt.SpeechData, bool, bool) {
+func googleFinalSpeechDataFromStreamingResultsV2(results []*speechv2pb.StreamingRecognitionResult, startTimeOffset float64) (stt.SpeechData, *speechv2pb.StreamingRecognitionResult, bool) {
 	for _, result := range results {
 		if !result.GetIsFinal() || len(result.GetAlternatives()) == 0 {
 			continue
@@ -2485,7 +2498,7 @@ func googleFinalSpeechDataFromStreamingResultsV2(results []*speechv2pb.Streaming
 		alt := result.GetAlternatives()[0]
 		words := alt.GetWords()
 		if alt.GetTranscript() == "" {
-			return stt.SpeechData{}, true, false
+			return stt.SpeechData{}, result, false
 		}
 
 		confidence := float64(alt.GetConfidence())
@@ -2499,9 +2512,9 @@ func googleFinalSpeechDataFromStreamingResultsV2(results []*speechv2pb.Streaming
 			Words:      googleTimedStringsOffsetV2(words, startTimeOffset),
 		}
 		googleApplySpeechDataTimingV2(&data, words, startTimeOffset)
-		return data, true, true
+		return data, result, true
 	}
-	return stt.SpeechData{}, false, false
+	return stt.SpeechData{}, nil, false
 }
 
 func googleStreamingResultLanguage(result *speechpb.StreamingRecognitionResult) string {
@@ -2667,10 +2680,15 @@ func (s *googleSTTStream) sendAudioFrame(frame *model.AudioFrame) error {
 	}
 	streamV2 := s.streamV2
 	stream := s.stream
-	s.replayBuffer.Append(frame)
+	receivedAt := time.Now()
+	s.replayBuffer.Append(frame, receivedAt)
 	if s.restarting {
 		s.mu.Unlock()
 		return nil
+	}
+	// Record the frame before Send so an immediate final can resolve its offset.
+	if streamV2 != nil {
+		s.resultClock.append(frame, receivedAt)
 	}
 	s.mu.Unlock()
 

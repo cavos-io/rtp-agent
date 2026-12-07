@@ -2370,7 +2370,8 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 			}
 			a.userSpeechStartedAt = unixSecondsToTime(*ev.SpeechStartTime)
 		}
-		if ev.SpeechEndTime != nil {
+		// An end-only result can age a final without replacing a VAD boundary.
+		if ev.SpeechEndTime != nil && (ev.SpeechStartTime != nil || sttOwnsTiming) {
 			stoppedAt := unixSecondsToTime(*ev.SpeechEndTime)
 			if !stoppedAt.Before(a.userSpeechStartedAt) {
 				a.userSpeechStoppedAt = stoppedAt
@@ -2742,30 +2743,39 @@ func cloneSpeechEvent(ev *stt.SpeechEvent) *stt.SpeechEvent {
 }
 
 func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.SpeechEvent) bool {
-	if a.adaptiveInterruptionActive() {
-		return false
-	}
-	if a == nil || ev == nil || len(ev.Alternatives) == 0 {
-		return false
-	}
-	alternative := ev.Alternatives[0]
-	if alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
+	if a == nil || ev == nil || len(ev.Alternatives) == 0 || a.adaptiveInterruptionActive() {
 		return false
 	}
 	a.userTurnMu.Lock()
+	defer a.userTurnMu.Unlock()
 	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() {
-		a.userTurnMu.Unlock()
+	if ignoreUntil.IsZero() {
+		return false
+	}
+	// An end-only audio anchor is already on the session clock. There may be
+	// no current VAD onset, and a later valid final must not consume the cutoff.
+	if ev.SpeechStartTime == nil && ev.SpeechEndTime != nil {
+		return staleEndOnlyFinal(ev, ignoreUntil)
+	}
+	alternative := ev.Alternatives[0]
+	if a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
 		return false
 	}
 	transcriptEnd := a.userSpeechStartedAt.Add(time.Duration(alternative.EndTime * float64(time.Second)))
 	if transcriptEnd.Before(ignoreUntil) {
-		a.userTurnMu.Unlock()
 		return true
 	}
 	a.ignoreUserTranscriptUntil = time.Time{}
-	a.userTurnMu.Unlock()
 	return false
+}
+
+// Call with a snapshot of the cutoff. An absent or invalid anchor keeps its fallback.
+func staleEndOnlyFinal(ev *stt.SpeechEvent, cutoff time.Time) bool {
+	if ev.SpeechStartTime != nil || ev.SpeechEndTime == nil || cutoff.IsZero() {
+		return false
+	}
+	end := *ev.SpeechEndTime
+	return end > 0 && !math.IsInf(end, 0) && unixSecondsToTime(end).Before(cutoff)
 }
 
 func (a *AgentActivity) shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev *stt.SpeechEvent) bool {
@@ -3116,6 +3126,11 @@ func (a *AgentActivity) commitHeldBargeIn() bool {
 		return false
 	}
 	a.userTurnMu.Lock()
+	if !a.adaptiveInterruptionActive() {
+		a.heldSTTEvents = slices.DeleteFunc(a.heldSTTEvents, func(ev *stt.SpeechEvent) bool {
+			return ev != nil && ev.Type == stt.SpeechEventFinalTranscript && staleEndOnlyFinal(ev, a.ignoreUserTranscriptUntil)
+		})
+	}
 	var b strings.Builder
 	for _, ev := range a.heldSTTEvents {
 		if ev == nil || ev.Type != stt.SpeechEventFinalTranscript || len(ev.Alternatives) == 0 {

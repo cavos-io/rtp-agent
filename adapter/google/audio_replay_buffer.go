@@ -11,7 +11,7 @@ import (
 // a final result. Callers serialize access with the owning stream mutex.
 type googleSTTAudioReplayBuffer struct {
 	maxDuration time.Duration
-	frames      []*model.AudioFrame
+	frames      []googleSTTReplayFrame
 	duration    time.Duration
 
 	rpcActive            bool
@@ -24,13 +24,18 @@ func newGoogleSTTAudioReplayBuffer(maxDuration time.Duration) *googleSTTAudioRep
 	return &googleSTTAudioReplayBuffer{maxDuration: maxDuration}
 }
 
-func (b *googleSTTAudioReplayBuffer) Append(frame *model.AudioFrame) {
+type googleSTTReplayFrame struct {
+	*model.AudioFrame
+	receivedAt time.Time
+}
+
+func (b *googleSTTAudioReplayBuffer) Append(frame *model.AudioFrame, receivedAt time.Time) {
 	if b == nil || frame == nil || len(frame.Data) == 0 {
 		return
 	}
 	clone := *frame
 	clone.Data = bytes.Clone(frame.Data)
-	b.frames = append(b.frames, &clone)
+	b.frames = append(b.frames, googleSTTReplayFrame{AudioFrame: &clone, receivedAt: receivedAt})
 	b.duration += googleSTTAudioFrameDuration(&clone)
 	b.trimOverflow()
 }
@@ -45,15 +50,15 @@ func (b *googleSTTAudioReplayBuffer) BeginRPC() {
 	b.rpcLastResultEnd = 0
 }
 
-func (b *googleSTTAudioReplayBuffer) FramesFrom(index int) []*model.AudioFrame {
+func (b *googleSTTAudioReplayBuffer) FramesFrom(index int) []googleSTTReplayFrame {
 	if b == nil || index < 0 || index >= len(b.frames) {
 		return nil
 	}
-	frames := make([]*model.AudioFrame, 0, len(b.frames)-index)
+	frames := make([]googleSTTReplayFrame, 0, len(b.frames)-index)
 	for _, frame := range b.frames[index:] {
-		clone := *frame
+		clone := *frame.AudioFrame
 		clone.Data = bytes.Clone(frame.Data)
-		frames = append(frames, &clone)
+		frames = append(frames, googleSTTReplayFrame{AudioFrame: &clone, receivedAt: frame.receivedAt})
 	}
 	return frames
 }
@@ -69,7 +74,7 @@ func (b *googleSTTAudioReplayBuffer) Acknowledge(resultEnd time.Duration) {
 	}
 	toDrop := target - b.rpcAcknowledgedAudio
 	for len(b.frames) > 0 {
-		duration := googleSTTAudioFrameDuration(b.frames[0])
+		duration := googleSTTAudioFrameDuration(b.frames[0].AudioFrame)
 		if duration <= 0 || duration > toDrop {
 			return
 		}
@@ -82,7 +87,7 @@ func (b *googleSTTAudioReplayBuffer) Acknowledge(resultEnd time.Duration) {
 
 func (b *googleSTTAudioReplayBuffer) trimOverflow() {
 	for b.maxDuration > 0 && b.duration > b.maxDuration && len(b.frames) > 0 {
-		duration := googleSTTAudioFrameDuration(b.frames[0])
+		duration := googleSTTAudioFrameDuration(b.frames[0].AudioFrame)
 		b.frames = b.frames[1:]
 		b.duration -= duration
 		if b.rpcActive {
