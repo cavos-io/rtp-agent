@@ -496,11 +496,11 @@ func TestMistralAISTTRealtimeStreamUsesVADForEndpointing(t *testing.T) {
 		t.Fatalf("PushFrame error = %v", err)
 	}
 
-	start := nextMistralSTTEvent(t, stream)
+	start := nextMistralSTTEventWithin(t, stream, time.Second)
 	if start.Type != stt.SpeechEventStartOfSpeech {
 		t.Fatalf("first event = %s, want start_of_speech", start.Type)
 	}
-	end := nextMistralSTTEvent(t, stream)
+	end := nextMistralSTTEventWithin(t, stream, time.Second)
 	if end.Type != stt.SpeechEventEndOfSpeech {
 		t.Fatalf("second event = %s, want end_of_speech", end.Type)
 	}

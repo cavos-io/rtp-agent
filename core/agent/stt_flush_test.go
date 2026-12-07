@@ -267,7 +267,7 @@ func TestFlushedVADSegmentReplay(t *testing.T) {
 		base := time.Now()
 		at := func(us int) {
 			t.Helper()
-			d := base.Add(time.Duration(us) * time.Microsecond).Sub(time.Now())
+			d := time.Until(base.Add(time.Duration(us) * time.Microsecond))
 			if d < 0 {
 				t.Fatal("replay advanced past event", us)
 			}
