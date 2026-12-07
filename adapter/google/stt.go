@@ -155,7 +155,8 @@ func WithGoogleSTTInterimResults(enabled bool) STTOption {
 }
 
 // WithGoogleSTTFinalizeConfirmedTurns allows the agent to half-close a
-// finals-only Chirp 3 RPC when the audio turn detector confirms completion.
+// finals-only Chirp 3 RPC when the audio turn detector confirms completion or
+// speech stays paused past the fallback deadline without a final transcript.
 func WithGoogleSTTFinalizeConfirmedTurns(enabled bool) STTOption {
 	return func(s *STT) { s.finalizeConfirmedTurns = enabled }
 }

@@ -4497,13 +4497,17 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 
 		if finalizer != nil {
 			prediction, ok := a.streamingTurnPrediction(ctx)
-			if !ok || !prediction.IsComplete {
+			if !ok {
 				return
+			}
+			delay := a.minEndpointingDelay()
+			if !prediction.IsComplete {
+				delay = sttIncompleteTurnFinalizationDelay.Seconds()
 			}
 			a.userTurnMu.Lock()
 			stopped := a.userSpeechStoppedAt
 			a.userTurnMu.Unlock()
-			if stopped.IsZero() || !waitEndpointing(ctx, a.minEndpointingDelay()-time.Since(stopped).Seconds()) {
+			if stopped.IsZero() || !waitEndpointing(ctx, delay-time.Since(stopped).Seconds()) {
 				return
 			}
 			finalizer.finalizeSTTTurn(ctx, a, turnSeq)

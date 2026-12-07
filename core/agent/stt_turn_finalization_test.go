@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/llm"
 	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/core/vad"
@@ -50,71 +51,113 @@ func (s *finalizingTestStream) Next() (*stt.SpeechEvent, error) {
 }
 
 func TestTurnFinalizationKeepsIncompleteSpeechAndRoutesLateFinal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		detector := &fakeStreamDetector{}
-		provider := &finalizingTestSTT{creates: make(chan *finalizingTestStream, 4)}
-		base := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 4)}
-		base.VAD, base.STT, base.TurnDetector = &fakePipelineVAD{}, provider, detector
-		base.TurnDetection = TurnDetectionModeVAD
-		s := NewAgentSession(base, nil, AgentSessionOptions{MinEndpointingDelay: .25, MaxEndpointingDelay: 1})
-		pipeline := NewPipelineAgent(nil, provider, nil, nil, nil)
-		s.Assistant = pipeline
-		a := NewAgentActivity(base, s)
-		s.activity = a
-		ctx, cancel := context.WithCancel(t.Context())
-		if err := pipeline.Start(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { cancel(); a.Stop(); synctest.Wait() })
-		synctest.Wait()
-		if err := s.turnStream.configure(a.ctx, detector); err != nil {
-			t.Fatal(err)
-		}
-		s.turnStream.activate(a)
-		start := func() {
-			a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
-		}
-		pause := func(complete bool) {
-			time.Sleep(500 * time.Millisecond)
-			a.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, RawAccumulatedSilence: .25})
-			call := nextTurnCall(t, detector.streams[0])
-			a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, SilenceDuration: .25})
-			call.reply <- AudioTurnResult{IsComplete: complete}
-			synctest.Wait()
-		}
-		old := <-provider.creates
-		start()
-		pause(false)
-		time.Sleep(1500 * time.Millisecond)
-		synctest.Wait()
-		select {
-		case <-old.ended:
-			t.Fatal("incomplete turn was half-closed")
-		default:
-		}
-		start()
-		pause(true)
-		time.Sleep(250 * time.Millisecond)
-		synctest.Wait()
-		select {
-		case <-old.ended:
-		default:
-			t.Fatal("complete turn was not half-closed")
-		}
-		start()
-		for _, text := range []string{"saya mau bayar", "besok pagi"} {
-			old.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: text, Language: "id-ID", Confidence: 1}}}
-		}
-		close(old.results)
-		synctest.Wait()
-		if len(base.turns) != 1 {
-			t.Fatalf("got %d commits, want one", len(base.turns))
-		}
-		if got := (<-base.turns).TextContent(); got != "saya mau bayar besok pagi" {
-			t.Fatalf("old turn = %q", got)
-		}
-		if len(provider.creates) != 1 {
-			t.Fatalf("got %d replacement streams, want one", len(provider.creates))
-		}
-	})
+	for _, tc := range []struct {
+		name                  string
+		complete, nativeFinal bool
+	}{
+		{name: "confirmed", complete: true},
+		{name: "incomplete deadline"},
+		{name: "native final cancels deadline", nativeFinal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				detector := &fakeStreamDetector{}
+				provider := &finalizingTestSTT{creates: make(chan *finalizingTestStream, 4)}
+				base := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 4)}
+				base.VAD, base.STT, base.TurnDetector = &fakePipelineVAD{}, provider, detector
+				base.TurnDetection = TurnDetectionModeVAD
+				s := NewAgentSession(base, nil, AgentSessionOptions{MinEndpointingDelay: .25, MaxEndpointingDelay: 1})
+				pipeline := NewPipelineAgent(nil, provider, nil, nil, nil)
+				s.Assistant = pipeline
+				a := NewAgentActivity(base, s)
+				s.activity = a
+				ctx, cancel := context.WithCancel(t.Context())
+				if err := pipeline.Start(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { cancel(); a.Stop(); synctest.Wait() })
+				synctest.Wait()
+				if err := s.turnStream.configure(a.ctx, detector); err != nil {
+					t.Fatal(err)
+				}
+				s.turnStream.activate(a)
+				start := func() {
+					a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+				}
+				pause := func(complete bool) {
+					time.Sleep(500 * time.Millisecond)
+					a.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, RawAccumulatedSilence: .25})
+					call := nextTurnCall(t, detector.streams[0])
+					a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, SilenceDuration: .25})
+					call.reply <- AudioTurnResult{IsComplete: complete}
+					synctest.Wait()
+				}
+				old := <-provider.creates
+				start()
+				pause(false)
+				// VAD reports the end 250 ms after actual speech stops. Audio
+				// resumes after a 1.8 s pause, and VAD reports onset 250 ms later.
+				time.Sleep(1550 * time.Millisecond)
+				pipeline.OnAudioFrame(ctx, &model.AudioFrame{Data: []byte{1, 0}, SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1})
+				time.Sleep(250 * time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-old.ended:
+					t.Fatal("incomplete turn was half-closed")
+				default:
+				}
+				start()
+				pause(tc.complete)
+				if tc.nativeFinal {
+					time.Sleep(time.Second)
+					old.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "saya mau bayar besok pagi", Language: "id-ID", Confidence: 1}}}
+					synctest.Wait()
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					if len(base.turns) != 1 || len(provider.creates) != 0 {
+						t.Fatalf("native final produced %d commits and %d replacement streams", len(base.turns), len(provider.creates))
+					}
+					select {
+					case <-old.ended:
+						t.Fatal("native final did not cancel finalization")
+					default:
+					}
+					return
+				}
+				if tc.complete {
+					time.Sleep(250 * time.Millisecond)
+				} else {
+					time.Sleep(2249 * time.Millisecond)
+					synctest.Wait()
+					select {
+					case <-old.ended:
+						t.Fatal("incomplete turn half-closed before 2.5 s from speech end")
+					default:
+					}
+					time.Sleep(time.Millisecond)
+				}
+				synctest.Wait()
+				select {
+				case <-old.ended:
+				default:
+					t.Fatal("turn was not half-closed at the deadline")
+				}
+				start()
+				for _, text := range []string{"saya mau bayar", "besok pagi"} {
+					old.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: text, Language: "id-ID", Confidence: 1}}}
+				}
+				close(old.results)
+				synctest.Wait()
+				if len(base.turns) != 1 {
+					t.Fatalf("got %d commits, want one", len(base.turns))
+				}
+				if got := (<-base.turns).TextContent(); got != "saya mau bayar besok pagi" {
+					t.Fatalf("old turn = %q", got)
+				}
+				if len(provider.creates) != 1 {
+					t.Fatalf("got %d replacement streams, want one", len(provider.creates))
+				}
+			})
+		})
+	}
 }

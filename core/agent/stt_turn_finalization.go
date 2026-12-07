@@ -10,7 +10,10 @@ import (
 	"github.com/cavos-io/rtp-agent/core/stt"
 )
 
-const sttTurnDrainTimeout = 4 * time.Second
+const (
+	sttIncompleteTurnFinalizationDelay = 2500 * time.Millisecond
+	sttTurnDrainTimeout                = 4 * time.Second
+)
 
 type finalizingSTTTurn struct {
 	activity *AgentActivity
