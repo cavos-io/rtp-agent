@@ -120,7 +120,7 @@ func TestGoogleRealtimeVertexExplicitEmptyLocationMatchesReference(t *testing.T)
 		WithGoogleRealtimeLocation(""),
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "Project is required for VertexAI") {
+	if err == nil || !strings.Contains(err.Error(), "project is required for VertexAI") {
 		t.Fatalf("NewRealtimeModel error = %v, want reference Vertex empty location error", err)
 	}
 }

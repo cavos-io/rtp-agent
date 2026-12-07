@@ -413,7 +413,7 @@ func NewRealtimeModel(apiKey string, opts ...RealtimeOption) (*RealtimeModel, er
 			location = defaultGoogleRealtimeLocation
 		}
 		if project == "" || location == "" {
-			return nil, errors.New("Project is required for VertexAI via project option or GOOGLE_CLOUD_PROJECT environment variable")
+			return nil, errors.New("project is required for VertexAI via project option or GOOGLE_CLOUD_PROJECT environment variable")
 		}
 		apiKey = ""
 	} else {
