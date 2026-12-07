@@ -54,11 +54,13 @@ func TestChirpFinalBeforePlaybackCutoffDoesNotCommit(t *testing.T) {
 		name                 string
 		end, absolute        float64
 		priorVAD, wantCommit bool
+		secondPlayback       bool
 	}{
 		{name: "relative_stale_control", end: .25, priorVAD: true},
 		{name: "untimed_no_fresh_vad", wantCommit: true},
 		{name: "absolute_stale_prior_vad", absolute: -2.75, priorVAD: true},
 		{name: "absolute_stale_cleared_vad", absolute: -2.75},
+		{name: "stale_in_second_playback", absolute: -.25, secondPlayback: true},
 		{name: "absolute_fresh_cleared_vad", absolute: .25, wantCommit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,7 +88,13 @@ func TestChirpFinalBeforePlaybackCutoffDoesNotCommit(t *testing.T) {
 				}
 				t.Cleanup(func() { cancel(); a.Stop(); synctest.Wait() })
 				synctest.Wait()
+				if tc.secondPlayback {
+					session.UpdateAgentState(AgentStateSpeaking)
+					session.UpdateAgentState(AgentStateListening)
+					time.Sleep(time.Second)
+				}
 				cutoff := time.Now()
+
 				if tc.priorVAD {
 					a.userTurnMu.Lock()
 					a.userSpeechStartedAt = cutoff.Add(-3 * time.Second)
@@ -143,5 +151,52 @@ func TestHeldBargeInDoesNotClaimStaleEndOnlyFinal(t *testing.T) {
 	}
 	if a.commitHeldBargeIn() || a.pendingFinalTranscriptPresent() {
 		t.Fatal("stale held final claimed the interruption")
+	}
+}
+
+type staleFinalResumeController struct {
+	recordingAudioOutputController
+	onResume func()
+}
+
+func (c *staleFinalResumeController) ResumeAudioOutput() {
+	c.onResume()
+}
+
+func TestHeldBargeInDropsStaleFinalThatArrivesDuringResume(t *testing.T) {
+	user := NewAgent("test")
+	user.TurnDetection = TurnDetectionModeVAD
+	user.VAD = &fakePipelineVAD{}
+	session := NewAgentSession(user, nil, AgentSessionOptions{BackchannelBoundaryEndSet: true})
+	a := NewAgentActivity(user, session)
+	defer a.Stop()
+	session.activity = a
+	session.UpdateAgentState(AgentStateSpeaking)
+	cutoff := time.Now()
+	a.holdUserTranscriptsUntil(cutoff)
+
+	final := func(text string, end time.Time) *stt.SpeechEvent {
+		stamp := timeToUnixSeconds(end)
+		return &stt.SpeechEvent{
+			Type: stt.SpeechEventFinalTranscript, SpeechEndTime: &stamp,
+			Alternatives: []stt.SpeechData{{Text: text, Confidence: 1}},
+		}
+	}
+	valid := final("valid caller words", cutoff.Add(10*time.Millisecond))
+	a.OnFinalTranscript(valid)
+	controller := &staleFinalResumeController{
+		recordingAudioOutputController: recordingAudioOutputController{canPause: true},
+		onResume: func() {
+			a.OnFinalTranscript(final("stale earlier words", cutoff.Add(-time.Second)))
+		},
+	}
+	session.SetAudioOutputController(controller)
+	if !a.commitHeldBargeIn() {
+		t.Fatal("valid final did not claim the interruption")
+	}
+	a.userTurnMu.Lock()
+	defer a.userTurnMu.Unlock()
+	if a.pendingUserTranscript != valid.Alternatives[0].Text {
+		t.Fatalf("pending transcript = %q, want only the valid final", a.pendingUserTranscript)
 	}
 }

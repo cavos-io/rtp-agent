@@ -219,6 +219,8 @@ type AgentActivity struct {
 	userSpeechStartedAt          time.Time
 	userSpeechStoppedAt          time.Time
 	ignoreUserTranscriptUntil    time.Time
+	endOnlyTranscriptCutoff      time.Time
+	refreshEndOnlyCutoff         bool
 	heldSTTEvents                []*stt.SpeechEvent
 	holdSTTWhileAgentSpeaking    bool
 	adaptiveAgentSpeechStartedAt time.Time
@@ -2445,6 +2447,10 @@ func (a *AgentActivity) holdUserTranscriptsUntil(ignoreUntil time.Time) {
 	if a.ignoreUserTranscriptUntil.IsZero() || ignoreUntil.Before(a.ignoreUserTranscriptUntil) {
 		a.ignoreUserTranscriptUntil = ignoreUntil
 	}
+	if a.refreshEndOnlyCutoff || a.endOnlyTranscriptCutoff.IsZero() || ignoreUntil.Before(a.endOnlyTranscriptCutoff) {
+		a.endOnlyTranscriptCutoff = ignoreUntil
+		a.refreshEndOnlyCutoff = false
+	}
 	a.userTurnMu.Unlock()
 }
 
@@ -2472,6 +2478,7 @@ func (a *AgentActivity) armBackchannelBoundary(startedAt time.Time) {
 	a.backchannelBoundaryMu.Unlock()
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = a.InterruptionEnabled() && !a.adaptiveInterruptionActive()
+	a.refreshEndOnlyCutoff = true
 	a.adaptiveAgentSpeechStartedAt = startedAt
 	a.adaptiveVADOwned.Store(false)
 	a.userTurnMu.Unlock()
@@ -2664,6 +2671,7 @@ func (a *AgentActivity) drainHeldUserTranscriptWindow() {
 	a.adaptiveBackchannelConfirmed.Store(false)
 	a.userTurnMu.Lock()
 	a.ignoreUserTranscriptUntil = time.Time{}
+	a.endOnlyTranscriptCutoff = time.Time{}
 	a.heldSTTEvents = nil
 	a.holdSTTWhileAgentSpeaking = false
 	a.userTurnMu.Unlock()
@@ -2748,17 +2756,13 @@ func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.Sp
 	}
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
-	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() {
-		return false
-	}
-	// An end-only audio anchor is already on the session clock. There may be
-	// no current VAD onset, and a later valid final must not consume the cutoff.
+	// Keep the cutoff for the playback window after accepting a valid late final.
 	if ev.SpeechStartTime == nil && ev.SpeechEndTime != nil {
-		return staleEndOnlyFinal(ev, ignoreUntil)
+		return staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
 	}
+	ignoreUntil := a.ignoreUserTranscriptUntil
 	alternative := ev.Alternatives[0]
-	if a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
+	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
 		return false
 	}
 	transcriptEnd := a.userSpeechStartedAt.Add(time.Duration(alternative.EndTime * float64(time.Second)))
@@ -3128,7 +3132,7 @@ func (a *AgentActivity) commitHeldBargeIn() bool {
 	a.userTurnMu.Lock()
 	if !a.adaptiveInterruptionActive() {
 		a.heldSTTEvents = slices.DeleteFunc(a.heldSTTEvents, func(ev *stt.SpeechEvent) bool {
-			return ev != nil && ev.Type == stt.SpeechEventFinalTranscript && staleEndOnlyFinal(ev, a.ignoreUserTranscriptUntil)
+			return ev != nil && ev.Type == stt.SpeechEventFinalTranscript && staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
 		})
 	}
 	var b strings.Builder
