@@ -98,18 +98,18 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	base := time.Now().Add(-10 * time.Second)
 	a.armBackchannelBoundary(base)
-	if !a.startAdaptiveOverlap(base.Add(2*time.Second)) || !a.holdSTTWhileAgentSpeaking {
+	if !a.startAdaptiveOverlap(base.Add(2*time.Second), nil) || !a.holdSTTWhileAgentSpeaking {
 		t.Fatal("overlap did not gate")
 	}
 	a.releaseAdaptiveTranscripts(time.Time{}, time.Time{})
-	if !a.startAdaptiveOverlap(base.Add(3 * time.Second)) {
+	if !a.startAdaptiveOverlap(base.Add(3*time.Second), nil) {
 		t.Fatal("next overlap did not rearm")
 	}
 	a.armBackchannelBoundary(base)
-	if a.startAdaptiveOverlap(base.Add(500 * time.Millisecond)) {
+	if a.startAdaptiveOverlap(base.Add(500*time.Millisecond), nil) {
 		t.Fatal("historical cooldown overlap used detector")
 	}
-	if a.startAdaptiveOverlap(base.Add(3*time.Second)) || a.audioActivityInterruptionDisabled(time.Now()) {
+	if a.startAdaptiveOverlap(base.Add(3*time.Second), nil) || a.audioActivityInterruptionDisabled(time.Now()) {
 		t.Fatal("VAD ownership did not persist")
 	}
 }
@@ -260,12 +260,12 @@ func TestAdaptiveTranscriptReferenceScenario(t *testing.T) {
 			a.armBackchannelBoundary(unixSecondsToTime(c.Agent))
 		case "rearm":
 			a.holdSTTWhileAgentSpeaking = false
-			a.startAdaptiveOverlap(unixSecondsToTime(c.Resolved))
+			a.startAdaptiveOverlap(unixSecondsToTime(c.Resolved), nil)
 		case "cooldown":
 			a.Session.Options.BackchannelBoundaryStart = 1
 			a.holdSTTWhileAgentSpeaking = false
-			a.startAdaptiveOverlap(unixSecondsToTime(c.Agent + .5))
-			a.startAdaptiveOverlap(unixSecondsToTime(c.Agent + 2))
+			a.startAdaptiveOverlap(unixSecondsToTime(c.Agent+.5), nil)
+			a.startAdaptiveOverlap(unixSecondsToTime(c.Agent+2), nil)
 		default:
 			t.Fatalf("unknown action %s", c.Action)
 		}

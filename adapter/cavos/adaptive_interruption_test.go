@@ -1,6 +1,7 @@
 package cavos
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -17,7 +18,9 @@ import (
 
 	"github.com/cavos-io/rtp-agent/adapter/cavos/spec"
 	"github.com/cavos-io/rtp-agent/core/agent"
+	"github.com/cavos-io/rtp-agent/core/audio"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
+	"github.com/cavos-io/rtp-agent/core/vad"
 	"github.com/cavos-io/rtp-agent/library/logger"
 	protologger "github.com/livekit/protocol/logger"
 	"go.uber.org/zap"
@@ -613,5 +616,46 @@ func TestAdaptiveUsesServerDecisionBelowPreviousThreshold(t *testing.T) {
 	ev, err := adaptiveNext(t, s)
 	if err != nil || !ev.IsInterruption {
 		t.Fatalf("server decision overridden: %+v %v", ev, err)
+	}
+}
+
+func TestAdaptiveDelayedVADOnsetSelectsExactNativeSamples(t *testing.T) {
+	requests := make(chan []byte, 1)
+	s, now := adaptiveTestStream(t, func(ctx context.Context, req *spec.BargeInRequest, opts ...grpc.CallOption) (*spec.BargeInResponse, error) {
+		requests <- req.Pcm
+		return adaptiveOK(ctx, req, opts...)
+	})
+	raw := bargeFrame(0, 75000)
+	raw.SampleRate = 24000
+	push := func(first, last int) {
+		frame := *raw
+		frame.Data = raw.Data[2*first : 2*last]
+		frame.SamplesPerChannel = uint32(last - first)
+		if err := s.PushFrame(&frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push(0, 48000)
+	if err := s.StartAgentSpeech(); err != nil {
+		t.Fatal(err)
+	}
+	// 210 ms passed after the onset, but no further PCM has arrived.
+	if err := s.StartOverlapAtSample(now.Add(-210*time.Millisecond), vad.SpeechOnset{Index: 48000, Rate: 24000}); err != nil {
+		t.Fatal(err)
+	}
+	push(48000, 75000)
+	if _, err := adaptiveNext(t, s); err != nil {
+		t.Fatal(err)
+	}
+	resampler, err := audio.NewStreamingResampler(24000, 16000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := resampler.Push(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(<-requests, ref.Data[2*16000:2*48000]) {
+		t.Fatal("Predict PCM differs from the onset-centered raw audio")
 	}
 }

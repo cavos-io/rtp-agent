@@ -2939,3 +2939,32 @@ func audioFrameWithChannels(sampleRate uint32, channels uint32, samples int, val
 		SamplesPerChannel: uint32(samples),
 	}
 }
+
+func TestSpeechOnsetUsesInputSamplesBeforeConfirmation(t *testing.T) {
+	// Inference runs on 16 kHz windows, while the source is 24 kHz.
+	detector := NewSimpleVADWith(WithWindowDuration(.02), WithSampleRate(16000),
+		WithMinSpeechDuration(.04), WithPrefixPaddingDuration(.1), WithThreshold(.5))
+	stream, err := detector.Stream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	for _, frame := range []*model.AudioFrame{audioFrame(24000, 960, 0), audioFrame(24000, 960, 30000)} {
+		if err := stream.PushFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 5 { // Four inference windows and the confirmed start.
+		ev, err := stream.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == VADEventStartOfSpeech {
+			if ev.SpeechOnset == nil || *ev.SpeechOnset != (SpeechOnset{Index: 960, Rate: 24000}) || ev.SamplesIndex != 1280 {
+				t.Fatalf("onset=%+v inference index=%d", ev.SpeechOnset, ev.SamplesIndex)
+			}
+			return
+		}
+	}
+	t.Fatal("missing start event")
+}

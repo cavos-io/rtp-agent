@@ -2001,7 +2001,11 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 	if replay {
 		return
 	}
-	if a.startAdaptiveOverlap(a.userSpeechStartedAt) {
+	var onset *vad.SpeechOnset
+	if ev != nil {
+		onset = ev.SpeechOnset
+	}
+	if a.startAdaptiveOverlap(a.userSpeechStartedAt, onset) {
 		return
 	}
 	// pause priority: on ANY barge-in during agent speech, pause immediately regardless of
@@ -2513,7 +2517,7 @@ func (a *AgentActivity) armBackchannelBoundary(startedAt time.Time) {
 		}
 	}
 	if a.adaptiveInterruptionActive() && a.isUserSpeaking() {
-		a.startAdaptiveOverlap(startedAt)
+		a.startAdaptiveOverlap(startedAt, nil)
 	}
 }
 
