@@ -490,3 +490,37 @@ func TestFlushedFinalBeforeResumedVADCallback(t *testing.T) {
 		}
 	})
 }
+
+func TestSilentFlushDoesNotClaimResumedSpeech(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		start := &vad.VADEvent{Type: vad.VADEventStartOfSpeech}
+		stop := &vad.VADEvent{Type: vad.VADEventEndOfSpeech}
+		a.OnStartOfSpeech(start)
+		time.Sleep(150 * time.Millisecond)
+		a.OnEndOfSpeech(stop)
+		synctest.Wait()
+		if stream.count.Load() != 1 {
+			t.Fatal("expected a flush for the first segment")
+		}
+		time.Sleep(200 * time.Millisecond)
+		a.OnStartOfSpeech(start)
+		stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript}
+		stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "second", Confidence: 1}}}
+		synctest.Wait()
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 0 {
+			t.Fatal("committed before resumed speech ended")
+		}
+		a.OnEndOfSpeech(stop)
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(turns) != 1 {
+			t.Fatalf("got %d commits, want one", len(turns))
+		}
+		if text := (<-turns).TextContent(); text != "second" {
+			t.Fatalf("committed %q, want second", text)
+		}
+	})
+}

@@ -820,3 +820,76 @@ func TestGeminiTerminalDrainAfterHybridBoundary(t *testing.T) {
 		t.Fatalf("terminal Next = %+v, %v", ev, err)
 	}
 }
+
+func TestGeminiSilentFlushCompletion(t *testing.T) {
+	for _, afterText := range []bool{false, true} {
+		name := "empty turnComplete"
+		if afterText {
+			name = "previous text turn completes after next flush"
+		}
+		t.Run(name, func(t *testing.T) {
+			readFlush := func(c *websocket.Conn) bool {
+				var audio, boundary map[string]any
+				if c.ReadJSON(&audio) != nil || c.ReadJSON(&boundary) != nil {
+					return false
+				}
+				if boundary["realtimeInput"].(map[string]any)["audioStreamEnd"] != true {
+					t.Errorf("expected audioStreamEnd, got %v", boundary)
+					return false
+				}
+				return true
+			}
+			p := fakeLive(t, func(c *websocket.Conn) {
+				if !readFlush(c) {
+					return
+				}
+				if afterText {
+					_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"inputTranscription": map[string]any{"text": "first"}}})
+					if !readFlush(c) {
+						return
+					}
+					_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
+					// Observable marker between the two turnComplete messages.
+					_ = c.WriteJSON(map[string]any{"voiceActivity": map[string]any{"type": "ACTIVITY_START"}})
+				}
+				_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
+				_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"inputTranscription": map[string]any{"text": "later"}}})
+				_ = c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(1000, ""))
+			}, WithSTTVoiceActivity(true))
+			s := streamForTest(t, p)
+			flush := func() {
+				t.Helper()
+				if err := s.PushFrame(speechFrame(8000)); err != nil {
+					t.Fatal(err)
+				}
+				if err := stt.FlushTurnBoundary(p, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(kind stt.SpeechEventType, text string) {
+				t.Helper()
+				ev, err := s.Next()
+				if err != nil || ev.Type != kind {
+					t.Fatalf("expected %v, got %+v, %v", kind, ev, err)
+				}
+				got := ""
+				if len(ev.Alternatives) > 0 {
+					got = ev.Alternatives[0].Text
+				}
+				if got != text {
+					t.Fatalf("expected %q, got %q", text, got)
+				}
+			}
+			flush()
+			if afterText {
+				expect(stt.SpeechEventFinalTranscript, "first")
+				expectEndOfSpeech(t, s)
+				flush()
+				expect(stt.SpeechEventStartOfSpeech, "")
+			}
+			expect(stt.SpeechEventFinalTranscript, "")
+			expect(stt.SpeechEventFinalTranscript, "later")
+			expectEndOfSpeech(t, s)
+		})
+	}
+}

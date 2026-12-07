@@ -437,11 +437,12 @@ func (s *recognizeStream) attempt() (ended bool, connectedFor time.Duration, res
 	defer func() { connectedFor = time.Since(connectedAt) }()
 	ctx, cancel := context.WithCancel(s.ctx)
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	var pendingFlushes atomic.Int64
 	var sentEnd atomic.Bool
 	var timedOut atomic.Bool
 	sent := make(chan error, 1)
-	go func() { sent <- s.send(ctx, cancel, c, &sentEnd, &timedOut) }()
-	err = s.receive(ctx, c, &sentEnd)
+	go func() { sent <- s.send(ctx, cancel, c, &pendingFlushes, &sentEnd, &timedOut) }()
+	err = s.receive(ctx, c, &pendingFlushes, &sentEnd)
 	cancel()
 	_ = c.Close()
 	stop()
@@ -457,7 +458,7 @@ func (s *recognizeStream) attempt() (ended bool, connectedFor time.Duration, res
 	return sentEnd.Load(), 0, err
 }
 
-func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, sentEnd, timedOut *atomic.Bool) error {
+func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, pendingFlushes *atomic.Int64, sentEnd, timedOut *atomic.Bool) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -471,6 +472,10 @@ func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c
 			}{}
 			payload.RealtimeInput.Audio = input.audio
 			payload.RealtimeInput.AudioStreamEnd = input.end || input.streamEnd
+			if input.streamEnd {
+				// Register before writing: the reader may see the reply immediately.
+				pendingFlushes.Add(1)
+			}
 			if input.end {
 				sentEnd.Store(true)
 			}
@@ -499,8 +504,9 @@ func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c
 	}
 }
 
-func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEnd *atomic.Bool) error {
+func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, pendingFlushes *atomic.Int64, sentEnd *atomic.Bool) error {
 	pending := ""
+	turnHadFinal := false
 	heard := false
 	language := s.language
 	if language == "" {
@@ -510,7 +516,7 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 	goAway := false
 	emit := func(kind stt.SpeechEventType, text string) bool {
 		event := &stt.SpeechEvent{Type: kind}
-		if kind != stt.SpeechEventEndOfSpeech {
+		if text != "" {
 			event.Alternatives = []stt.SpeechData{{Text: text, Language: language, Confidence: 1}}
 		}
 		select {
@@ -524,6 +530,10 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 		}
 	}
 	final := func(text string) bool {
+		turnHadFinal = true
+		if pendingFlushes.Load() > 0 {
+			pendingFlushes.Add(-1)
+		}
 		pending = ""
 		return emit(stt.SpeechEventFinalTranscript, text) && emit(stt.SpeechEventEndOfSpeech, "")
 	}
@@ -593,6 +603,17 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 				return err
 			}
 			language = fallback
+		}
+		if sc.TurnComplete {
+			// A text final already resolved its flush. Gemini may send this
+			// completion separately, after the writer has sent another boundary.
+			if !turnHadFinal && pendingFlushes.Load() > 0 {
+				pendingFlushes.Add(-1)
+				if !emit(stt.SpeechEventFinalTranscript, "") {
+					return ctx.Err()
+				}
+			}
+			turnHadFinal = false
 		}
 		if sentEnd.Load() && (sc.TurnComplete || sc.GenerationComplete || (sc.InputTranscription != nil && sc.InputTranscription.Finished)) {
 			return finishPending()
