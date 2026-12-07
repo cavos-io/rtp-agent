@@ -181,6 +181,7 @@ type AgentActivity struct {
 	pendingUserTranscriptPresent     bool
 	pendingReplayedFinal             bool
 	lastFinalTranscriptTime          time.Time
+	emptyFinalSeq                    uint64
 	finalTranscriptSeq               uint64
 	lastUserLanguage                 string
 	pendingStartedSpeakingAt         *float64
@@ -3326,6 +3327,8 @@ func (a *AgentActivity) CommitUserTurn(ctx context.Context, opts CommitUserTurnO
 		present := a.pendingUserTranscriptPresent
 		lastFinalTranscriptTime := a.lastFinalTranscriptTime
 		finalSeq := a.finalTranscriptSeq
+		emptySeq := a.emptyFinalSeq
+		noFlush := make(chan struct{})
 		hasInterim := a.pendingInterimTranscript != ""
 		a.userTurnMu.Unlock()
 		needNewFinal := present && !lastFinalTranscriptTime.IsZero() && requestedAt.Sub(lastFinalTranscriptTime) > 500*time.Millisecond
@@ -3334,7 +3337,7 @@ func (a *AgentActivity) CommitUserTurn(ctx context.Context, opts CommitUserTurnO
 			flushed := pipeline.flushSTT(flushCtx, stream, func() bool {
 				a.sttFlushRequested.Store(true)
 				return true
-			}, nil)
+			}, func() { close(noFlush) })
 			cancel()
 			needNewFinal = needNewFinal || flushed
 		}
@@ -3344,14 +3347,17 @@ func (a *AgentActivity) CommitUserTurn(ctx context.Context, opts CommitUserTurnO
 			for {
 				a.userTurnMu.Lock()
 				present := a.pendingUserTranscriptPresent
+				emptyFinal := a.emptyFinalSeq != emptySeq
 				newFinal := a.finalTranscriptSeq != finalSeq
 				ch := a.userTurnUpdatedCh
 				a.userTurnMu.Unlock()
-				if present && (!needNewFinal || newFinal) {
+				if emptyFinal || present && (!needNewFinal || newFinal) {
 					break
 				}
 				select {
 				case <-ch:
+				case <-noFlush:
+					goto collect
 				case <-deadline.C:
 					goto collect
 				case <-ctx.Done():

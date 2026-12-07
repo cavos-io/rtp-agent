@@ -83,6 +83,8 @@ func WithMistralAISTTTargetStreamingDelay(delayMS int) STTOption {
 	}
 }
 
+// WithMistralAISTTVAD replaces the default local VAD. Pass nil to finalize
+// turns explicitly with Flush or let the voice pipeline request a boundary.
 func WithMistralAISTTVAD(v vad.VAD) STTOption {
 	return func(s *STT) {
 		s.vadSet = true
@@ -122,7 +124,7 @@ func (s *STT) Capabilities() stt.STTCapabilities {
 	realtime := mistralAISTTIsRealtime(s.model)
 	return stt.STTCapabilities{
 		Streaming:         realtime,
-		ManualFlush:       realtime && s.vad == nil && !s.usesDefaultVAD(),
+		ManualFlush:       realtime && s.vad == nil && s.vadSet,
 		InterimResults:    realtime,
 		Diarization:       false,
 		AlignedTranscript: "",
@@ -170,7 +172,7 @@ func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream,
 		return nil, inference.NewAPIConnectionError(err.Error())
 	}
 	vadProvider := s.vad
-	if vadProvider == nil && s.usesDefaultVAD() {
+	if vadProvider == nil && !s.vadSet {
 		vadProvider = vad.NewSimpleVADWith(vad.WithSampleRate(defaultMistralAISTTSampleRate))
 	}
 	var vadStream vad.VADStream
@@ -464,26 +466,31 @@ func (s *mistralAISTTRealtimeStream) PushFrame(frame *model.AudioFrame) error {
 }
 
 func (s *mistralAISTTRealtimeStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *mistralAISTTRealtimeStream) FlushTurnBoundary() (bool, error) {
 	if s.isClosed() {
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
 	s.audioMu.Lock()
 	defer s.audioMu.Unlock()
 	if s.audioBStream != nil {
 		for _, chunk := range s.audioBStream.Flush() {
 			if err := s.writeAudioChunk(chunk.Data); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	if !s.audioPending {
-		return nil
+		return false, nil
 	}
 	if err := s.writeJSON(map[string]any{"type": "input_audio.flush"}); err != nil {
-		return err
+		return false, err
 	}
 	s.audioPending = false
-	return nil
+	return true, nil
 }
 
 func (s *mistralAISTTRealtimeStream) writeAudioChunk(data []byte) error {
@@ -801,11 +808,6 @@ func resolveMistralAISTTLanguage(s *STT, language string) string {
 	return s.language
 }
 
-// Keep local endpointing for Voxtral 3 models until server turn detection is configured.
-func (s *STT) usesDefaultVAD() bool {
-	model := s.model + "-"
-	return !s.vadSet && (strings.Contains(model, "-transcribe-3-") || strings.Contains(model, "-transcribe-realtime-3-"))
-}
 func (s *mistralAISTTRealtimeStream) ManualFlush() bool { return s.vadStream == nil }
 
 func mistralAISTTIsRealtime(model string) bool {

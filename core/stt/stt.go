@@ -485,13 +485,21 @@ func SupportsManualFlush(provider STT, stream RecognizeStream) bool {
 
 // FlushTurnBoundary requests segment finalization only on a supporting stream.
 func FlushTurnBoundary(provider STT, stream RecognizeStream) error {
+	_, err := RequestTurnBoundary(provider, stream)
+	return err
+}
+
+// RequestTurnBoundary reports whether the stream may still deliver a final.
+// Streams which buffer audio can explicitly report an empty flush.
+func RequestTurnBoundary(provider STT, stream RecognizeStream) (bool, error) {
 	if !SupportsManualFlush(provider, stream) {
-		return nil
+		return false, nil
 	}
-	if forwarder, ok := stream.(interface{ flushTurnBoundary() error }); ok {
-		return forwarder.flushTurnBoundary()
+	if forwarder, ok := stream.(interface{ FlushTurnBoundary() (bool, error) }); ok {
+		return forwarder.FlushTurnBoundary()
 	}
-	return stream.Flush()
+	err := stream.Flush()
+	return err == nil, err
 }
 
 type flushKind uint8

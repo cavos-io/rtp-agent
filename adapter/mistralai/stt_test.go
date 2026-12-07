@@ -93,6 +93,9 @@ func TestMistralAISTTRealtimeCapabilitiesFollowReference(t *testing.T) {
 	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"))
 
 	caps := provider.Capabilities()
+	if caps.ManualFlush {
+		t.Fatal("omitted VAD must use local endpointing")
+	}
 	if !caps.Streaming || !caps.InterimResults {
 		t.Fatalf("capabilities = %+v, want streaming/interim for realtime model", caps)
 	}
@@ -516,7 +519,7 @@ func TestMistralAISTTRealtimeStreamManualFlushWithoutVAD(t *testing.T) {
 	readGate := make(chan struct{})
 	t.Cleanup(func() { close(readGate) })
 	conn := &mistralAISTTFakeRealtimeConn{readGate: readGate}
-	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"))
+	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"), WithMistralAISTTVAD(nil))
 	provider.dialRealtime = func(ctx context.Context, endpoint string, headers http.Header) (mistralAISTTRealtimeConn, error) {
 		return conn, nil
 	}
@@ -1060,5 +1063,32 @@ func assertMistralSTTEvent(t *testing.T, event *stt.SpeechEvent, eventType stt.S
 	alt := event.Alternatives[0]
 	if alt.Text != text || alt.Language != language {
 		t.Fatalf("alternative = %+v, want text %q language %q", alt, text, language)
+	}
+}
+
+func TestMistralRealtimeDefaultVADAndExplicitOptOut(t *testing.T) {
+	for _, model := range []string{"voxtral-realtime-latest", "voxtral-mini-transcribe-realtime-3"} {
+		for _, disable := range []bool{false, true} {
+			opts := []STTOption{WithMistralAISTTModel(model)}
+			if disable {
+				opts = append(opts, WithMistralAISTTVAD(nil))
+			}
+			p := NewMistralAISTT("test-key", opts...)
+			gate := make(chan struct{})
+			p.dialRealtime = func(context.Context, string, http.Header) (mistralAISTTRealtimeConn, error) {
+				return &mistralAISTTFakeRealtimeConn{readGate: gate}, nil
+			}
+			rt, err := p.Stream(context.Background(), "")
+			if err != nil {
+				close(gate)
+				t.Fatal(err)
+			}
+			got := rt.(*mistralAISTTRealtimeStream)
+			if (got.vadStream == nil) != disable || stt.SupportsManualFlush(p, rt) != disable || p.Capabilities().ManualFlush != disable {
+				t.Errorf("model=%s disable=%v VAD=%T manual=%v", model, disable, got.vadStream, p.Capabilities().ManualFlush)
+			}
+			close(gate)
+			_ = rt.Close()
+		}
 	}
 }

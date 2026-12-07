@@ -24,6 +24,7 @@ type flushTestStream struct {
 	count    atomic.Int32
 	onFlush  func()
 	flushErr error
+	noAudio  bool
 	results  chan *stt.SpeechEvent
 }
 
@@ -37,6 +38,10 @@ func (s *flushTestStream) Next() (*stt.SpeechEvent, error) {
 }
 
 func (*flushTestStream) ManualFlush() bool { return true }
+func (s *flushTestStream) FlushTurnBoundary() (bool, error) {
+	err := s.Flush()
+	return !s.noAudio && err == nil, err
+}
 func (s *flushTestStream) Flush() error {
 	s.count.Add(1)
 	if s.onFlush != nil {
@@ -521,6 +526,96 @@ func TestSilentFlushDoesNotClaimResumedSpeech(t *testing.T) {
 		}
 		if text := (<-turns).TextContent(); text != "second" {
 			t.Fatalf("committed %q, want second", text)
+		}
+	})
+}
+
+func TestManualCommitAcknowledgesEmptyFinal(t *testing.T) {
+	for _, previous := range []string{"", "already final"} {
+		synctest.Test(t, func(t *testing.T) {
+			a, _, stream, _ := setupFlushTest(t, TurnDetectionModeManual)
+			if previous != "" {
+				flushTestFinal(a, previous)
+			}
+			stream.onFlush = func() { stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript} }
+			start := time.Now()
+			got, err := a.CommitUserTurn(a.ctx, CommitUserTurnOptions{SkipReply: true, TranscriptTimeout: time.Second})
+			if err != nil || got != previous || time.Since(start) != 0 {
+				t.Fatalf("commit %q after %v: %v", got, time.Since(start), err)
+			}
+		})
+	}
+}
+
+func TestManualCommitNoOpFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, stream, _ := setupFlushTest(t, TurnDetectionModeManual)
+		stream.noAudio = true
+		flushTestFinal(a, "hello")
+		start := time.Now()
+		got, err := a.CommitUserTurn(a.ctx, CommitUserTurnOptions{SkipReply: true, TranscriptTimeout: time.Second})
+		if err != nil || got != "hello" || time.Since(start) != 0 || stream.count.Load() != 1 {
+			t.Fatalf("commit %q after %v: %v", got, time.Since(start), err)
+		}
+	})
+}
+
+func TestUnansweredFlushRoutesResumedSpeech(t *testing.T) {
+	for _, interim := range []string{"", "noise", "book"} {
+		synctest.Test(t, func(t *testing.T) {
+			a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+			start := &vad.VADEvent{Type: vad.VADEventStartOfSpeech}
+			end := &vad.VADEvent{Type: vad.VADEventEndOfSpeech}
+			send := func(kind stt.SpeechEventType, text string) {
+				stream.results <- &stt.SpeechEvent{Type: kind, Alternatives: []stt.SpeechData{{Text: text, Confidence: 1}}}
+				synctest.Wait()
+			}
+			a.OnStartOfSpeech(start)
+			if interim != "" {
+				send(stt.SpeechEventInterimTranscript, interim)
+			}
+			a.OnEndOfSpeech(end)
+			synctest.Wait()
+			if stream.count.Load() != 1 {
+				t.Fatal("missing first boundary")
+			}
+			a.OnStartOfSpeech(start)
+			send(stt.SpeechEventInterimTranscript, "book a table")
+			if a.pendingInterimTranscript != "book a table" {
+				t.Fatal("resumed interim did not reach active turn")
+			}
+			send(stt.SpeechEventFinalTranscript, "book a table for two")
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if len(turns) != 0 {
+				t.Fatal("committed during resumed speech")
+			}
+			a.OnEndOfSpeech(end)
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if len(turns) != 1 || (<-turns).TextContent() != "book a table for two" {
+				t.Fatal("wrong final turn")
+			}
+		})
+	}
+}
+
+func TestTimedLateFinalWithoutInterim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
+		start := &vad.VADEvent{Type: vad.VADEventStartOfSpeech}
+		end := &vad.VADEvent{Type: vad.VADEventEndOfSpeech}
+		a.OnStartOfSpeech(start)
+		old := timeToUnixSeconds(time.Now())
+		time.Sleep(100 * time.Millisecond)
+		a.OnEndOfSpeech(end)
+		synctest.Wait()
+		time.Sleep(200 * time.Millisecond)
+		a.OnStartOfSpeech(start)
+		stream.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, SpeechStartTime: &old, Alternatives: []stt.SpeechData{{Text: "first", Confidence: 1}}}
+		synctest.Wait()
+		if len(turns) != 1 || (<-turns).TextContent() != "first" {
+			t.Fatal("lost the timestamped late final")
 		}
 	})
 }

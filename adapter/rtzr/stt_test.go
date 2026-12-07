@@ -965,8 +965,8 @@ func TestRtzrManualFlushReturnsTwoFinalsOnOneConnection(t *testing.T) {
 	for _, word := range []string{"one", "two"} {
 		// An empty flush before either turn must not open a connection or
 		// send a second Finalize on the already connected session.
-		if err := stt.FlushTurnBoundary(provider, stream); err != nil {
-			t.Fatal(err)
+		if sent, err := stt.RequestTurnBoundary(provider, stream); err != nil || sent {
+			t.Fatalf("empty boundary sent=%v, err=%v", sent, err)
 		}
 		if err := stream.PushFrame(&model.AudioFrame{Data: []byte(word + "!")}); err != nil {
 			t.Fatal(err)

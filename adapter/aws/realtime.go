@@ -20,6 +20,7 @@ import (
 	coreaudio "github.com/cavos-io/rtp-agent/core/audio"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/llm"
+	"github.com/cavos-io/rtp-agent/library/logger"
 	"github.com/cavos-io/rtp-agent/library/telemetry"
 	"github.com/cavos-io/rtp-agent/library/utils/images"
 	"github.com/google/uuid"
@@ -1736,6 +1737,9 @@ func (s *awsRealtimeSession) UpdateChatContext(chatCtx *llm.ChatContext) error {
 		s.mu.Unlock()
 		if !pending {
 			continue
+		}
+		if output.SuppressReply {
+			logger.Logger.Warnw("Nova Sonic may reply to a silent tool result; a tool response is required to finish the turn", nil, "tool", output.Name)
 		}
 		content := output.Output
 		if output.IsError {

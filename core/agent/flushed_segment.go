@@ -2,7 +2,9 @@ package agent
 
 import (
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/library/telemetry"
@@ -14,6 +16,7 @@ import (
 type flushedSpeechSegment struct {
 	stream    stt.RecognizeStream
 	info      EndOfTurnInfo
+	interim   string
 	nextStart time.Time
 }
 
@@ -28,6 +31,7 @@ func (a *AgentActivity) detachFlushedSegmentLocked(nextStart time.Time) bool {
 	seg.info.detachedSpan = s.userTurnSpan
 	seg.info.detectorCommitted = true // a later final must not reset the resumed detector
 	seg.info.sttRequestIDs, seg.info.sttEvents = a.pendingSTTRequestIDs, a.pendingSTTEvents
+	seg.interim = a.pendingInterimTranscript
 	seg.nextStart = nextStart
 	a.flushedSegments = append(a.flushedSegments, seg)
 	s.userTurnCtx, s.userTurnSpan = nil, nil
@@ -52,6 +56,25 @@ func (a *AgentActivity) discardFlushedSegments(stream stt.RecognizeStream) {
 	})
 }
 
+// Untimed transcripts need evidence linking them to the old speech. A flush
+// request alone does not guarantee a reply (for example after a VAD false onset).
+func (seg *flushedSpeechSegment) ownsTranscript(ev *stt.SpeechEvent) bool {
+	if ev.SpeechStartTime != nil {
+		return *ev.SpeechStartTime < timeToUnixSeconds(seg.nextStart)
+	}
+	if len(ev.Alternatives) == 0 || ev.Alternatives[0].Text == "" {
+		return ev.Type == stt.SpeechEventFinalTranscript
+	}
+	if seg.interim == "" {
+		return false
+	}
+	normalize := func(text string) string {
+		return strings.ToLower(strings.TrimFunc(strings.TrimSpace(text), unicode.IsPunct))
+	}
+	prior := normalize(seg.interim)
+	return prior != "" && normalize(ev.Alternatives[0].Text) == prior
+}
+
 // Route ordered transcript events to the oldest unresolved flush on their own
 // stream. Aligned speech timestamps take precedence when a flush was silent.
 func (a *AgentActivity) takeFlushedTranscript(stream stt.RecognizeStream, ev *stt.SpeechEvent) (*EndOfTurnInfo, bool) {
@@ -63,7 +86,7 @@ func (a *AgentActivity) takeFlushedTranscript(stream stt.RecognizeStream, ev *st
 			i++
 			continue
 		}
-		if ev.SpeechStartTime != nil && *ev.SpeechStartTime >= timeToUnixSeconds(seg.nextStart) {
+		if !seg.ownsTranscript(ev) {
 			seg.end()
 			a.flushedSegments = slices.Delete(a.flushedSegments, i, i+1)
 			continue

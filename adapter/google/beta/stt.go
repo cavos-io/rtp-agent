@@ -241,22 +241,27 @@ func (s *recognizeStream) flush() error {
 
 // Flush sends the buffered audio and ends the current Gemini turn on the open session.
 func (s *recognizeStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *recognizeStream) FlushTurnBoundary() (bool, error) {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	if err := s.checkInput(); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.flush(); err != nil {
-		return err
+		return false, err
 	}
 	if !s.audioSinceStreamEnd {
-		return nil
+		return false, nil
 	}
 	if err := s.enqueue(inputMessage{streamEnd: true}); err != nil {
-		return err
+		return false, err
 	}
 	s.audioSinceStreamEnd = false
-	return nil
+	return true, nil
 }
 
 func (s *recognizeStream) EndInput() error {

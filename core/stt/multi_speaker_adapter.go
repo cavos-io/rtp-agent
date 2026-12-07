@@ -144,10 +144,16 @@ type multiSpeakerAdapterWrapper struct {
 	startTime   float64
 }
 
+type boundaryResult struct {
+	pending bool
+	err     error
+}
+
 type multiSpeakerInput struct {
-	frame *model.AudioFrame
-	flush flushKind
-	end   bool
+	result chan boundaryResult
+	frame  *model.AudioFrame
+	flush  flushKind
+	end    bool
 }
 
 func (w *multiSpeakerAdapterWrapper) StartTimeOffset() float64 {
@@ -214,11 +220,24 @@ func (w *multiSpeakerAdapterWrapper) ManualFlush() bool {
 	return SupportsManualFlush(w.provider, w.inner)
 }
 
-func (w *multiSpeakerAdapterWrapper) Flush() error { return w.flush(ordinaryFlush) }
+func (w *multiSpeakerAdapterWrapper) Flush() error {
+	return w.enqueueFlush(multiSpeakerInput{flush: ordinaryFlush})
+}
 
-func (w *multiSpeakerAdapterWrapper) flushTurnBoundary() error { return w.flush(turnBoundaryFlush) }
+func (w *multiSpeakerAdapterWrapper) FlushTurnBoundary() (bool, error) {
+	result := make(chan boundaryResult, 1)
+	if err := w.enqueueFlush(multiSpeakerInput{flush: turnBoundaryFlush, result: result}); err != nil {
+		return false, err
+	}
+	select {
+	case r := <-result:
+		return r.pending, r.err
+	case <-w.ctx.Done():
+		return false, w.ctx.Err()
+	}
+}
 
-func (w *multiSpeakerAdapterWrapper) flush(kind flushKind) error {
+func (w *multiSpeakerAdapterWrapper) enqueueFlush(input multiSpeakerInput) error {
 	w.mu.Lock()
 	if w.inputEnded {
 		w.mu.Unlock()
@@ -230,7 +249,7 @@ func (w *multiSpeakerAdapterWrapper) flush(kind flushKind) error {
 	}
 	w.ensureDoneChLocked()
 	w.mu.Unlock()
-	return w.enqueueInput(multiSpeakerInput{flush: kind})
+	return w.enqueueInput(input)
 }
 
 func (w *multiSpeakerAdapterWrapper) EndInput() error {
@@ -366,6 +385,11 @@ func (w *multiSpeakerAdapterWrapper) run() {
 			case input, ok := <-w.inputCh:
 				if !ok {
 					return
+				}
+				if input.flush == turnBoundaryFlush {
+					pending, err := RequestTurnBoundary(w.provider, w.inner)
+					input.result <- boundaryResult{pending, err}
+					continue
 				}
 				if input.flush != noFlush {
 					if err := input.flush.forward(w.provider, w.inner); err != nil {

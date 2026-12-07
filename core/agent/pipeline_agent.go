@@ -704,6 +704,13 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			}
 			activity.noteSTTRequestID(ev.RequestID)
 			activity.recordSTTEvent(ev)
+			if ev.Type == stt.SpeechEventFinalTranscript && (len(ev.Alternatives) == 0 || ev.Alternatives[0].Text == "") {
+				activity.userTurnMu.Lock()
+				activity.emptyFinalSeq++
+				activity.userTurnMu.Unlock()
+				activity.notifyUserTurnUpdated()
+				continue
+			}
 		}
 		if len(ev.Alternatives) == 0 {
 			continue
@@ -2774,7 +2781,7 @@ func (va *PipelineAgent) manualFlushStream() stt.RecognizeStream {
 
 // Route control through the audio queue so a flush cannot overtake audio
 // accepted before it, including the frame that caused VAD end-of-speech.
-func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStream, claim func() bool, failed func()) bool {
+func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStream, claim func() bool, noFinalExpected func()) bool {
 	va.mu.Lock()
 	var stopped <-chan struct{}
 	if va.rootCtx != nil {
@@ -2792,11 +2799,12 @@ func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStrea
 		}
 		// The endpointing deadline does not wait for a provider acknowledgement.
 		delivered <- true
-		if err := stt.FlushTurnBoundary(provider, stream); err != nil {
-			if failed != nil {
-				failed()
+		sent, err := stt.RequestTurnBoundary(provider, stream)
+		if !sent || err != nil {
+			if noFinalExpected != nil {
+				noFinalExpected()
 			}
-			if !isSpeechStreamShutdownError(va.session, err) {
+			if err != nil && !isSpeechStreamShutdownError(va.session, err) {
 				va.session.Logger().Warnw("failed to flush STT at turn boundary", err)
 			}
 		}

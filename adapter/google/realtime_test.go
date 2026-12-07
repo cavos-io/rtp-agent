@@ -5128,3 +5128,22 @@ func (s *fakeGoogleRealtimeLiveSession) Close() error {
 	}
 	return s.closeErr
 }
+
+func TestGoogleRealtimeStopResponseScheduling(t *testing.T) {
+	ctx := llm.NewChatContext()
+	ctx.Append(&llm.FunctionCallOutput{CallID: "silent", Name: "lookup", SuppressReply: true})
+	ctx.Append(&llm.FunctionCallOutput{CallID: "normal", Name: "lookup", Output: "answer"})
+	for _, tc := range []struct {
+		vertex, nonBlocking bool
+		want                genai.FunctionResponseScheduling
+	}{
+		{false, true, genai.FunctionResponseSchedulingSilent},
+		{false, false, genai.FunctionResponseSchedulingWhenIdle},
+		{true, true, genai.FunctionResponseSchedulingWhenIdle},
+	} {
+		got := googleRealtimeToolResponses(ctx, tc.vertex, genai.FunctionResponseSchedulingWhenIdle, tc.nonBlocking)
+		if len(got) != 2 || got[0].Scheduling != tc.want || got[1].Scheduling != genai.FunctionResponseSchedulingWhenIdle {
+			t.Fatalf("vertex=%v nonBlocking=%v responses=%+v", tc.vertex, tc.nonBlocking, got)
+		}
+	}
+}

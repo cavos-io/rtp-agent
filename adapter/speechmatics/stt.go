@@ -4009,17 +4009,23 @@ func (s *speechmaticsSTTStream) recordSpeakerResult(speakers []SpeechmaticsSpeak
 }
 
 func (s *speechmaticsSTTStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *speechmaticsSTTStream) FlushTurnBoundary() (bool, error) {
 	if err := s.flushAudio(); err != nil {
-		return err
+		return false, err
 	}
 	s.mu.Lock()
 	finalize := s.audioSinceFlush && s.owner != nil && s.owner.Capabilities().ManualFlush
 	s.audioSinceFlush = false
 	s.mu.Unlock()
 	if finalize {
-		return s.Finalize()
+		err := s.Finalize()
+		return err == nil, err
 	}
-	return nil
+	return false, nil
 }
 func (s *speechmaticsSTTStream) flushAudio() error {
 	s.mu.Lock()

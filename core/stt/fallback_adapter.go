@@ -1034,27 +1034,36 @@ func (s *fallbackRecognizeStream) ManualFlush() bool {
 	return SupportsManualFlush(s.adapter.stts[s.activeIndex], s.activeStream)
 }
 
-func (s *fallbackRecognizeStream) Flush() error { return s.flush(ordinaryFlush) }
+func (s *fallbackRecognizeStream) Flush() error {
+	_, err := s.flush(ordinaryFlush)
+	return err
+}
 
-func (s *fallbackRecognizeStream) flushTurnBoundary() error { return s.flush(turnBoundaryFlush) }
+func (s *fallbackRecognizeStream) FlushTurnBoundary() (bool, error) {
+	return s.flush(turnBoundaryFlush)
+}
 
-func (s *fallbackRecognizeStream) flush(kind flushKind) error {
+func (s *fallbackRecognizeStream) flush(kind flushKind) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inputEnded {
-		return fmt.Errorf("stream input ended")
+		return false, fmt.Errorf("stream input ended")
 	}
 	if s.closed {
-		return fmt.Errorf("stream closed")
+		return false, fmt.Errorf("stream closed")
 	}
 	s.inputBuffer = append(s.inputBuffer, fallbackRecognizeInput{flush: kind})
 	for _, recovery := range s.recoveries {
 		_ = kind.forward(recovery.provider, recovery.stream)
 	}
 	if isNilRecognizeStream(s.activeStream) {
-		return nil
+		return true, nil
 	}
-	return kind.forward(s.adapter.stts[s.activeIndex], s.activeStream)
+	if kind == turnBoundaryFlush {
+		return RequestTurnBoundary(s.adapter.stts[s.activeIndex], s.activeStream)
+	}
+	err := s.activeStream.Flush()
+	return err == nil, err
 }
 
 func (s *fallbackRecognizeStream) EndInput() error {

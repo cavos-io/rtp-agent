@@ -386,25 +386,30 @@ func (s *rtzrStream) PushFrame(frame *model.AudioFrame) error {
 }
 
 func (s *rtzrStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *rtzrStream) FlushTurnBoundary() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
 	if s.audioBStream != nil {
 		if err := s.writeAudioFramesLocked(s.audioBStream.Flush()); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if !s.audioSinceFlush {
-		return nil
+		return false, nil
 	}
 	if err := s.conn.WriteJSON(map[string]string{"type": "Finalize"}); err != nil {
 		_ = s.closeLocked()
-		return err
+		return false, err
 	}
 	s.audioSinceFlush = false
-	return nil
+	return true, nil
 }
 
 func (s *rtzrStream) writeAudioFramesLocked(frames []*model.AudioFrame) error {
