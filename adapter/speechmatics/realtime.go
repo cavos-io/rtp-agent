@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -370,6 +372,10 @@ func (s *speechmaticsRealtimeSession) UpdateChatContext(chatCtx *llm.ChatContext
 				"text": text,
 			})
 		case *llm.FunctionCallOutput:
+			// Flow automatically replies to a tool output. Keep silent results in local history.
+			if item.SuppressReply {
+				continue
+			}
 			commands = append(commands, map[string]any{
 				"type":     "function_call_output",
 				"call_id":  item.CallID,
@@ -379,9 +385,16 @@ func (s *speechmaticsRealtimeSession) UpdateChatContext(chatCtx *llm.ChatContext
 		}
 	}
 	s.mu.Lock()
+	// UpdateChatContext receives the full history. Re-sending an earlier tool
+	// result on a silent append would trigger another automatic reply.
+	pending := commands
+	n := len(s.chatCommands)
+	if n <= len(commands) && slices.EqualFunc(s.chatCommands, commands[:n], maps.Equal[map[string]any, map[string]any]) {
+		pending = commands[n:]
+	}
 	s.chatCommands = cloneSpeechmaticsRealtimeCommands(commands)
 	s.mu.Unlock()
-	for _, command := range commands {
+	for _, command := range pending {
 		if err := s.enqueueCommand(command); err != nil {
 			return err
 		}

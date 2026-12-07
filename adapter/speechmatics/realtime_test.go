@@ -2058,3 +2058,30 @@ func (t speechmaticsRealtimeTestTool) Parameters() map[string]any {
 func (t speechmaticsRealtimeTestTool) Execute(context.Context, string) (string, error) {
 	return "", nil
 }
+
+func TestSpeechmaticsSilentToolResultExcludedFromSendAndReplay(t *testing.T) {
+	session := &speechmaticsRealtimeSession{commandCh: make(chan map[string]any, 4)}
+	chat := llm.NewChatContext()
+	chat.Append(&llm.FunctionCallOutput{CallID: "silent", SuppressReply: true, Output: "private result"})
+	chat.Append(&llm.FunctionCallOutput{CallID: "ordinary", Output: ""})
+	if err := session.UpdateChatContext(chat); err != nil {
+		t.Fatal(err)
+	}
+	check := func(commands []map[string]any) {
+		t.Helper()
+		if len(commands) != 1 || commands[0]["type"] != "function_call_output" || commands[0]["call_id"] != "ordinary" || commands[0]["output"] != "" {
+			t.Fatalf("commands = %#v, want only the ordinary empty tool result", commands)
+		}
+	}
+	check([]map[string]any{nextSpeechmaticsRealtimeCommand(t, session)})
+	assertSpeechmaticsRealtimeNoCommand(t, session)
+	chat.Append(&llm.FunctionCallOutput{CallID: "also-silent", SuppressReply: true})
+	if err := session.UpdateChatContext(chat); err != nil {
+		t.Fatal(err)
+	}
+	assertSpeechmaticsRealtimeNoCommand(t, session)
+	check(session.reconnectSessionCommands())
+	if len(chat.Items) != 3 {
+		t.Fatal("local history lost the suppressed result")
+	}
+}

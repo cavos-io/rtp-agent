@@ -33,6 +33,7 @@ const (
 	defaultNoiseThreshold  = 0.60
 	defaultActiveThreshold = 0.80
 	defaultChunkMS         = 100
+	recentFinalWindow      = 500 * time.Millisecond
 	rtzrClientIDEnv        = "RTZR_CLIENT_ID"
 	rtzrClientSecretEnv    = "RTZR_CLIENT_SECRET"
 )
@@ -327,6 +328,8 @@ type rtzrStream struct {
 	conn            *websocket.Conn
 	audioSinceFlush bool
 	events          chan *stt.SpeechEvent
+	eventsMu        sync.Mutex // orders provider events, flush acknowledgements and channel closure
+	lastFinalAt     time.Time
 	errCh           chan error
 	mu              sync.Mutex
 	closed          bool
@@ -342,7 +345,12 @@ type rtzrStream struct {
 }
 
 func (s *rtzrStream) readLoop(conn *websocket.Conn) {
-	defer close(s.events)
+	defer func() {
+		s.eventsMu.Lock()
+		defer s.eventsMu.Unlock()
+		s.lastFinalAt = time.Time{}
+		close(s.events)
+	}()
 	for {
 		msgType, message, err := conn.ReadMessage()
 		if err != nil {
@@ -364,9 +372,45 @@ func (s *rtzrStream) readLoop(conn *websocket.Conn) {
 			s.errCh <- err
 			return
 		}
-		for _, event := range events {
-			s.events <- event
+		if !s.publishTranscript(events) {
+			return
 		}
+	}
+}
+
+func (s *rtzrStream) publishTranscript(events []*stt.SpeechEvent) bool {
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	for _, event := range events {
+		switch event.Type {
+		case stt.SpeechEventFinalTranscript:
+			s.lastFinalAt = time.Now()
+		case stt.SpeechEventInterimTranscript:
+			s.lastFinalAt = time.Time{}
+		}
+		select {
+		case s.events <- event:
+		case <-s.ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+// RTZR can ignore Finalize after provider endpointing even if silence frames followed.
+func (s *rtzrStream) acknowledgeRecentFinal() bool {
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	if s.lastFinalAt.IsZero() || time.Since(s.lastFinalAt) >= recentFinalWindow {
+		return false
+	}
+	s.lastFinalAt = time.Time{}
+	ack := &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Language: s.state.language}}}
+	select {
+	case s.events <- ack:
+		return true
+	case <-s.ctx.Done():
+		return false
 	}
 }
 
@@ -391,6 +435,7 @@ func (s *rtzrStream) Flush() error {
 }
 
 func (s *rtzrStream) FlushTurnBoundary() (bool, error) {
+	acknowledged := s.acknowledgeRecentFinal()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -402,7 +447,7 @@ func (s *rtzrStream) FlushTurnBoundary() (bool, error) {
 		}
 	}
 	if !s.audioSinceFlush {
-		return false, nil
+		return acknowledged, nil
 	}
 	if err := s.conn.WriteJSON(map[string]string{"type": "Finalize"}); err != nil {
 		_ = s.closeLocked()
