@@ -4438,8 +4438,12 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		pipeline = a.sttPipeline()
 		flushStream = pipeline.manualFlushStream()
 	}
+	var finalizer *PipelineAgent
 	if a.hasSTTModel() && strings.TrimSpace(info.NewTranscript) == "" && a.turnDetectionMode() != TurnDetectionModeManual && (flushStream == nil || a.sttFlushRequested.Load()) {
-		return
+		if flushStream != nil || len(sources) == 0 || sources[0] != "vad" || pipeline == nil || !pipeline.supportsSTTTurnFinalization() {
+			return
+		}
+		finalizer = pipeline
 	}
 
 	a.falseInterruptionMu.Lock()
@@ -4466,7 +4470,9 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			info.eouSource = "manual"
 		}
 	}
-	info.eouTrace = a.beginEOUTrace(ctx, info, info.eouSource)
+	if finalizer == nil {
+		info.eouTrace = a.beginEOUTrace(ctx, info, info.eouSource)
+	}
 	a.eouMu.Unlock()
 	a.notifyUserTurnUpdated()
 
@@ -4488,6 +4494,21 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			close(done)
 			a.notifyUserTurnUpdated()
 		}()
+
+		if finalizer != nil {
+			prediction, ok := a.streamingTurnPrediction(ctx)
+			if !ok || !prediction.IsComplete {
+				return
+			}
+			a.userTurnMu.Lock()
+			stopped := a.userSpeechStoppedAt
+			a.userTurnMu.Unlock()
+			if stopped.IsZero() || !waitEndpointing(ctx, a.minEndpointingDelay()-time.Since(stopped).Seconds()) {
+				return
+			}
+			finalizer.finalizeSTTTurn(ctx, a, turnSeq)
+			return
+		}
 
 		minDelay := a.minEndpointingDelay()
 		maxDelay := a.maxEndpointingDelay()

@@ -55,6 +55,10 @@ type PipelineAgent struct {
 	vadStallTimer      *time.Timer
 	sttStream          stt.RecognizeStream
 	sttStreamProvider  stt.STT
+	sttStreamCancel    context.CancelFunc
+	sttWriteMu         sync.Mutex
+	sttFinalMu         sync.Mutex
+	finalizingSTT      map[stt.RecognizeStream]*finalizingSTTTurn
 	lastSTTFrame       *model.AudioFrame
 	recovery           *sttRecoveryCoordinator
 	interruptionStream atomic.Value
@@ -198,11 +202,14 @@ func (va *PipelineAgent) ClearInputTranscription() error {
 		return nil
 	}
 	va.mu.Lock()
-	oldStream := va.sttStream
+	oldStream, oldCancel := va.sttStream, va.sttStreamCancel
 	sttObj := va.stt
 	vadObj := va.vad
 	ctx := va.ctx
 	va.mu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if oldStream != nil {
 		if err := oldStream.Close(); err != nil && !isSpeechStreamShutdownError(va.session, err) {
 			va.session.Logger().Warnw("failed to close old STT stream while clearing input transcription", err)
@@ -218,14 +225,15 @@ func (va *PipelineAgent) ClearInputTranscription() error {
 	if err != nil {
 		return err
 	}
-	stream, err := sttObj.Stream(ctx, "")
+	streamCtx, cancel := context.WithCancel(ctx)
+	stream, err := sttObj.Stream(streamCtx, "")
 	if err != nil {
+		cancel()
 		return err
 	}
 	seedSTTStreamTiming(stream)
 	va.mu.Lock()
-	va.sttStream = stream
-	va.sttStreamProvider = sttObj
+	va.sttStream, va.sttStreamProvider, va.sttStreamCancel = stream, sttObj, cancel
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
 	go va.sttLoop(stream)
@@ -341,8 +349,10 @@ func (va *PipelineAgent) run(ctx context.Context) {
 			}
 			return
 		}
-		stream, err := sttObj.Stream(ctx, "")
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		stream, err := sttObj.Stream(streamCtx, "")
 		if err != nil {
+			cancelStream()
 			if !isSpeechStreamShutdownError(va.session, err) {
 				va.logSTTError("failed to start STT stream", err, sttProvider, "stt_stream_start")
 				label := "stt"
@@ -356,8 +366,7 @@ func (va *PipelineAgent) run(ctx context.Context) {
 		seedSTTStreamTiming(stream)
 		sttStream = stream
 		va.mu.Lock()
-		va.sttStream = stream
-		va.sttStreamProvider = sttObj
+		va.sttStream, va.sttStreamProvider, va.sttStreamCancel = stream, sttObj, cancelStream
 		va.mu.Unlock()
 		defer va.closeInputTranscriptionStream()
 		go va.sttLoop(sttStream)
@@ -415,6 +424,8 @@ func (va *PipelineAgent) pushSTTFrame(frame *model.AudioFrame) error {
 	if va == nil || frame == nil {
 		return nil
 	}
+	va.sttWriteMu.Lock()
+	defer va.sttWriteMu.Unlock()
 	va.mu.Lock()
 	sttStream := va.sttStream
 	sttObj := va.stt
@@ -458,12 +469,14 @@ func (va *PipelineAgent) pushSTTFrame(frame *model.AudioFrame) error {
 
 func (va *PipelineAgent) closeInputTranscriptionStream() {
 	va.mu.Lock()
-	stream := va.sttStream
+	stream, cancel := va.sttStream, va.sttStreamCancel
 	sttObj := va.stt
-	va.sttStream = nil
-	va.sttStreamProvider = nil
+	va.sttStream, va.sttStreamProvider, va.sttStreamCancel = nil, nil, nil
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if stream == nil {
 		return
 	}
@@ -632,6 +645,12 @@ func (va *PipelineAgent) onVADStall() {
 func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 	for {
 		ev, err := stream.Next()
+		if va.handleFinalizingSTTEvent(stream, ev, err) {
+			if err != nil {
+				return
+			}
+			continue
+		}
 		if err != nil {
 			if va.retireSTTStream(stream) && !isSpeechStreamShutdownError(va.session, err) {
 				va.logSTTError("STT stream error", err, va.stt, "stt_stream")
@@ -728,7 +747,13 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 				activity.OnInterimTranscript(ev)
 				continue
 			}
+			va.sttFinalMu.Lock()
+			if va.handleFinalizingSTTEvent(stream, ev, nil) {
+				va.sttFinalMu.Unlock()
+				continue
+			}
 			activity.OnFinalTranscript(ev)
+			va.sttFinalMu.Unlock()
 			mode := activity.turnDetectionMode()
 			if mode != TurnDetectionModeManual && mode != TurnDetectionModeSTT && !activity.vadBasedTurnDetection() {
 				if ctx == nil {
@@ -2854,10 +2879,13 @@ func (va *PipelineAgent) retireSTTStream(stream stt.RecognizeStream) bool {
 		return false
 	}
 
-	va.sttStream = nil
-	va.sttStreamProvider = nil
+	cancel := va.sttStreamCancel
+	va.sttStream, va.sttStreamProvider, va.sttStreamCancel = nil, nil, nil
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 
 	if va.session != nil {
 		if activity := va.session.currentActivity(); activity != nil {
