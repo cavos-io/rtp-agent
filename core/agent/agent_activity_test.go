@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -7021,6 +7022,101 @@ func TestAgentActivityCommitOnInterimWhenNoFinalIgnoresLateFinalForSameEpoch(t *
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("next speech epoch did not commit; interimCommittedTurn guard leaked past onStartOfSpeech reset")
+	}
+}
+
+func newLateFinalTestActivity(t *testing.T) (*turnCompletedAgent, *AgentActivity) {
+	t.Helper()
+	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 2)}
+	agent.TurnDetection = TurnDetectionModeVAD
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01})
+	activity := NewAgentActivity(agent, session)
+	t.Cleanup(activity.Stop)
+	return agent, activity
+}
+
+func speakAndCommitTurn(t *testing.T, agent *turnCompletedAgent, activity *AgentActivity, text string) {
+	t.Helper()
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: text, Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	select {
+	case msg := <-agent.turns:
+		if msg.TextContent() != text {
+			t.Fatalf("turn message text = %q, want %q", msg.TextContent(), text)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("turn %q was not committed", text)
+	}
+}
+
+func userMessageTexts(agent *turnCompletedAgent) []string {
+	mu := agent.chatContextMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	var texts []string
+	if agent.ChatCtx == nil {
+		return nil
+	}
+	for _, msg := range agent.ChatCtx.Messages() {
+		if msg.Role == llm.ChatRoleUser {
+			texts = append(texts, msg.TextContent())
+		}
+	}
+	return texts
+}
+
+func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(t *testing.T) {
+	agent, activity := newLateFinalTestActivity(t)
+	speakAndCommitTurn(t, agent, activity, "halo")
+
+	reply := NewSpeechHandle(true, DefaultInputDetails())
+	activity.queueMu.Lock()
+	activity.currentSpeech = reply
+	activity.queueMu.Unlock()
+	defer reply.MarkDone()
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya tagihan", Confidence: 0.9}}})
+
+	select {
+	case msg := <-agent.turns:
+		t.Fatalf("late final with no new speech opened a new turn: %q", msg.TextContent())
+	case <-time.After(150 * time.Millisecond):
+	}
+	if reply.IsInterrupted() {
+		t.Fatal("late final with no new speech interrupted the in-flight reply")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		texts := userMessageTexts(agent)
+		if slices.Equal(texts, []string{"halo", "saya mau tanya tagihan"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("user messages = %q, want late final stored after the committed turn", texts)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if activity.pendingFinalTranscriptPresent() {
+		t.Fatal("late final leaked into the pending user turn")
+	}
+}
+
+func TestAgentActivityRepeatedSentenceAfterNewSpeechIsAnswered(t *testing.T) {
+	agent, activity := newLateFinalTestActivity(t)
+	speakAndCommitTurn(t, agent, activity, "halo")
+
+	reply := NewSpeechHandle(true, DefaultInputDetails())
+	activity.queueMu.Lock()
+	activity.currentSpeech = reply
+	activity.queueMu.Unlock()
+	defer reply.MarkDone()
+
+	speakAndCommitTurn(t, agent, activity, "halo")
+	if !reply.IsInterrupted() {
+		t.Fatal("repeated sentence after new speech did not interrupt the previous reply")
 	}
 }
 
