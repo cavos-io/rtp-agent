@@ -153,6 +153,7 @@ type AgentActivity struct {
 	userTurnSeq                  uint64
 
 	interimCommittedTurn bool
+	committedSpeechSeq   uint64
 
 	providerUnsubscribes []func()
 	registeredTools      []llm.Tool
@@ -2385,11 +2386,18 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		finalTranscriptAt = time.Now()
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
+	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
 	if a.interimCommittedTurn {
 		a.userTurnMu.Unlock()
 		// The interim fallback already answered this speech epoch.
 		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
+		return
+	}
+	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+		a.userTurnMu.Unlock()
+		a.Session.Logger().Infow("storing late final transcript for already-committed turn", "transcript", transcript)
+		a.storeLateFinalTranscript(transcript, confidence)
 		return
 	}
 
@@ -4179,6 +4187,20 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
+func (a *AgentActivity) storeLateFinalTranscript(transcript string, confidence float64) {
+	msg := &llm.ChatMessage{
+		Role:                 llm.ChatRoleUser,
+		Content:              []llm.ChatContent{{Text: transcript}},
+		TranscriptConfidence: &confidence,
+		CreatedAt:            time.Now(),
+	}
+	go func() {
+		a.userTurnCompletionMu.Lock()
+		defer a.userTurnCompletionMu.Unlock()
+		a.commitUserMessage(msg)
+	}()
+}
+
 func (a *AgentActivity) clearPendingUserTurn() []sttTraceEvent {
 	a.sttFlushRequested.Store(false)
 	a.userTurnMu.Lock()
@@ -4471,7 +4493,8 @@ func (a *AgentActivity) sttPipeline() *PipelineAgent {
 func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 	var pipeline *PipelineAgent
 	var flushStream stt.RecognizeStream
-	if a.vadBasedTurnDetection() {
+	vadTurn := a.vadBasedTurnDetection()
+	if vadTurn {
 		pipeline = a.sttPipeline()
 		flushStream = pipeline.manualFlushStream()
 	}
@@ -4700,6 +4723,9 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			}
 			if info.FromInterimFallback {
 				a.interimCommittedTurn = true
+			}
+			if vadTurn {
+				a.committedSpeechSeq = turnSeq
 			}
 			if len(a.pendingSTTRequestIDs) > 0 {
 				info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
