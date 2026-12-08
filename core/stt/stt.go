@@ -552,6 +552,12 @@ func streamStartTimeNow() float64 {
 	return float64(time.Now().UnixNano()) / float64(time.Second)
 }
 
+// TurnFinalizationProvider opts in to ending an RPC at a confirmed audio turn
+// boundary. Its streams must support InputEnding and remain readable to EOF.
+type TurnFinalizationProvider interface {
+	SupportsTurnFinalization() bool
+}
+
 type InputEnding interface {
 	EndInput() error
 }

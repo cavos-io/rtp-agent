@@ -6229,3 +6229,59 @@ func TestChirp3ReplayFinalUsesOriginalAudioTime(t *testing.T) {
 		t.Fatalf("out-of-range event=%#v, err=%v, want unknown audio timing", event, err)
 	}
 }
+
+func TestChirp3ConfirmedBoundaryDrainsFinalAfterHalfClose(t *testing.T) {
+	rpc := &googleV2HalfCloseTestStream{ended: make(chan struct{})}
+	client := &fakeGoogleV2SpeechClient{stream: rpc}
+	provider := newGoogleSTTWithClient(nil,
+		WithGoogleSTTModel("chirp_3"),
+		WithGoogleSTTProject("test-project"),
+		WithGoogleSTTLanguage("id-ID"),
+		WithGoogleSTTInterimResults(false),
+		WithGoogleSTTFinalizeConfirmedTurns(true),
+	)
+	provider.clientV2 = client
+	if !provider.SupportsTurnFinalization() {
+		t.Fatal("provider did not enable confirmed-turn finalization")
+	}
+	stream, err := provider.Stream(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := stream.(stt.InputEnding).EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	event, err := stream.Next()
+	if err != nil || event.Type != stt.SpeechEventFinalTranscript || event.Alternatives[0].Text != "saya mau bayar besok pagi" {
+		t.Fatalf("after half-close event=%+v err=%v", event, err)
+	}
+	if _, err := stream.Next(); err != io.EOF {
+		t.Fatalf("after final got %v, want EOF", err)
+	}
+}
+
+type googleV2HalfCloseTestStream struct {
+	fakeGoogleV2StreamingRecognizeClient
+	ended chan struct{}
+	once  sync.Once
+}
+
+func (c *googleV2HalfCloseTestStream) CloseSend() error {
+	c.once.Do(func() { close(c.ended) })
+	return nil
+}
+
+func (c *googleV2HalfCloseTestStream) Recv() (*speechv2pb.StreamingRecognizeResponse, error) {
+	<-c.ended
+	if c.recvIndex > 0 {
+		return nil, io.EOF
+	}
+	c.recvIndex++
+	return &speechv2pb.StreamingRecognizeResponse{
+		Results: []*speechv2pb.StreamingRecognitionResult{{
+			IsFinal: true, LanguageCode: "id-ID",
+			Alternatives: []*speechv2pb.SpeechRecognitionAlternative{{Transcript: "saya mau bayar besok pagi"}},
+		}},
+	}, nil
+}

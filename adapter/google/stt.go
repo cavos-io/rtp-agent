@@ -56,6 +56,7 @@ type STT struct {
 	streaming              bool
 	detectLanguage         bool
 	interimResults         bool
+	finalizeConfirmedTurns bool
 	punctuate              bool
 	spokenPunctuation      bool
 	profanityFilter        bool
@@ -151,6 +152,13 @@ func WithGoogleSTTInterimResults(enabled bool) STTOption {
 	return func(s *STT) {
 		s.interimResults = enabled
 	}
+}
+
+// WithGoogleSTTFinalizeConfirmedTurns allows the agent to half-close a
+// finals-only Chirp 3 RPC when the audio turn detector confirms completion or
+// speech stays paused past the fallback deadline without a final transcript.
+func WithGoogleSTTFinalizeConfirmedTurns(enabled bool) STTOption {
+	return func(s *STT) { s.finalizeConfirmedTurns = enabled }
 }
 
 func WithGoogleSTTPunctuate(punctuate bool) STTOption {
@@ -393,6 +401,12 @@ func (s *STT) Model() string {
 // Provider returns the Google STT provider name.
 func (s *STT) Provider() string        { return "Google Cloud Platform" }
 func (s *STT) InputSampleRate() uint32 { return uint32(s.sampleRate) }
+func (s *STT) SupportsTurnFinalization() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.finalizeConfirmedTurns && s.model == "chirp_3" && s.streaming && !s.interimResults
+}
+
 func (s *STT) Capabilities() stt.STTCapabilities {
 	alignedTranscript := ""
 	if s.streaming && googleEnableWordTimeOffsets(s) {
@@ -517,60 +531,62 @@ func (s *STT) closeRetirement(retirement *googleSTTClientRetirement) error {
 }
 
 type googleSTTConfigState struct {
-	model                 string
-	language              string
-	streaming             bool
-	detectLanguage        bool
-	interimResults        bool
-	punctuate             bool
-	spokenPunctuation     bool
-	profanityFilter       bool
-	voiceActivityEvents   bool
-	sampleRate            int32
-	minConfidence         float64
-	wordTimeOffset        bool
-	wordConfidence        bool
-	speechStartTimeout    time.Duration
-	speechStartTimeoutSet bool
-	speechEndTimeout      time.Duration
-	speechEndTimeoutSet   bool
-	location              string
-	project               string
-	endpointing           string
-	keywords              []GoogleSTTKeyword
-	adaptation            *speechpb.SpeechAdaptation
-	adaptationV2          *speechv2pb.SpeechAdaptation
-	denoiserConfig        *speechv2pb.DenoiserConfig
-	alternativeLanguages  []string
+	model                  string
+	language               string
+	streaming              bool
+	detectLanguage         bool
+	interimResults         bool
+	finalizeConfirmedTurns bool
+	punctuate              bool
+	spokenPunctuation      bool
+	profanityFilter        bool
+	voiceActivityEvents    bool
+	sampleRate             int32
+	minConfidence          float64
+	wordTimeOffset         bool
+	wordConfidence         bool
+	speechStartTimeout     time.Duration
+	speechStartTimeoutSet  bool
+	speechEndTimeout       time.Duration
+	speechEndTimeoutSet    bool
+	location               string
+	project                string
+	endpointing            string
+	keywords               []GoogleSTTKeyword
+	adaptation             *speechpb.SpeechAdaptation
+	adaptationV2           *speechv2pb.SpeechAdaptation
+	denoiserConfig         *speechv2pb.DenoiserConfig
+	alternativeLanguages   []string
 }
 
 func googleSTTCaptureConfig(s *STT) googleSTTConfigState {
 	return googleSTTConfigState{
-		model:                 s.model,
-		language:              s.language,
-		streaming:             s.streaming,
-		detectLanguage:        s.detectLanguage,
-		interimResults:        s.interimResults,
-		punctuate:             s.punctuate,
-		spokenPunctuation:     s.spokenPunctuation,
-		profanityFilter:       s.profanityFilter,
-		voiceActivityEvents:   s.voiceActivityEvents,
-		sampleRate:            s.sampleRate,
-		minConfidence:         s.minConfidence,
-		wordTimeOffset:        s.enableWordTimeOffset,
-		wordConfidence:        s.enableWordConfidence,
-		speechStartTimeout:    s.speechStartTimeout,
-		speechStartTimeoutSet: s.speechStartTimeoutSet,
-		speechEndTimeout:      s.speechEndTimeout,
-		speechEndTimeoutSet:   s.speechEndTimeoutSet,
-		location:              s.location,
-		project:               s.project,
-		endpointing:           s.endpointingSensitivity,
-		keywords:              append([]GoogleSTTKeyword(nil), s.keywords...),
-		adaptation:            s.adaptation,
-		adaptationV2:          s.adaptationV2,
-		denoiserConfig:        s.denoiserConfig,
-		alternativeLanguages:  append([]string(nil), s.alternativeLanguages...),
+		model:                  s.model,
+		language:               s.language,
+		streaming:              s.streaming,
+		detectLanguage:         s.detectLanguage,
+		interimResults:         s.interimResults,
+		finalizeConfirmedTurns: s.finalizeConfirmedTurns,
+		punctuate:              s.punctuate,
+		spokenPunctuation:      s.spokenPunctuation,
+		profanityFilter:        s.profanityFilter,
+		voiceActivityEvents:    s.voiceActivityEvents,
+		sampleRate:             s.sampleRate,
+		minConfidence:          s.minConfidence,
+		wordTimeOffset:         s.enableWordTimeOffset,
+		wordConfidence:         s.enableWordConfidence,
+		speechStartTimeout:     s.speechStartTimeout,
+		speechStartTimeoutSet:  s.speechStartTimeoutSet,
+		speechEndTimeout:       s.speechEndTimeout,
+		speechEndTimeoutSet:    s.speechEndTimeoutSet,
+		location:               s.location,
+		project:                s.project,
+		endpointing:            s.endpointingSensitivity,
+		keywords:               append([]GoogleSTTKeyword(nil), s.keywords...),
+		adaptation:             s.adaptation,
+		adaptationV2:           s.adaptationV2,
+		denoiserConfig:         s.denoiserConfig,
+		alternativeLanguages:   append([]string(nil), s.alternativeLanguages...),
 	}
 }
 
@@ -580,6 +596,7 @@ func (c googleSTTConfigState) restore(s *STT) {
 	s.streaming = c.streaming
 	s.detectLanguage = c.detectLanguage
 	s.interimResults = c.interimResults
+	s.finalizeConfirmedTurns = c.finalizeConfirmedTurns
 	s.punctuate = c.punctuate
 	s.spokenPunctuation = c.spokenPunctuation
 	s.profanityFilter = c.profanityFilter
