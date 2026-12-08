@@ -219,6 +219,8 @@ type AgentActivity struct {
 	userSpeechStartedAt          time.Time
 	userSpeechStoppedAt          time.Time
 	ignoreUserTranscriptUntil    time.Time
+	endOnlyTranscriptCutoff      time.Time
+	refreshEndOnlyCutoff         bool
 	heldSTTEvents                []*stt.SpeechEvent
 	holdSTTWhileAgentSpeaking    bool
 	adaptiveAgentSpeechStartedAt time.Time
@@ -2370,7 +2372,8 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 			}
 			a.userSpeechStartedAt = unixSecondsToTime(*ev.SpeechStartTime)
 		}
-		if ev.SpeechEndTime != nil {
+		// An end-only result can age a final without replacing a VAD boundary.
+		if ev.SpeechEndTime != nil && (ev.SpeechStartTime != nil || sttOwnsTiming) {
 			stoppedAt := unixSecondsToTime(*ev.SpeechEndTime)
 			if !stoppedAt.Before(a.userSpeechStartedAt) {
 				a.userSpeechStoppedAt = stoppedAt
@@ -2444,6 +2447,10 @@ func (a *AgentActivity) holdUserTranscriptsUntil(ignoreUntil time.Time) {
 	if a.ignoreUserTranscriptUntil.IsZero() || ignoreUntil.Before(a.ignoreUserTranscriptUntil) {
 		a.ignoreUserTranscriptUntil = ignoreUntil
 	}
+	if a.refreshEndOnlyCutoff || a.endOnlyTranscriptCutoff.IsZero() || ignoreUntil.Before(a.endOnlyTranscriptCutoff) {
+		a.endOnlyTranscriptCutoff = ignoreUntil
+		a.refreshEndOnlyCutoff = false
+	}
 	a.userTurnMu.Unlock()
 }
 
@@ -2471,6 +2478,7 @@ func (a *AgentActivity) armBackchannelBoundary(startedAt time.Time) {
 	a.backchannelBoundaryMu.Unlock()
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = a.InterruptionEnabled() && !a.adaptiveInterruptionActive()
+	a.refreshEndOnlyCutoff = true
 	a.adaptiveAgentSpeechStartedAt = startedAt
 	a.adaptiveVADOwned.Store(false)
 	a.userTurnMu.Unlock()
@@ -2663,6 +2671,7 @@ func (a *AgentActivity) drainHeldUserTranscriptWindow() {
 	a.adaptiveBackchannelConfirmed.Store(false)
 	a.userTurnMu.Lock()
 	a.ignoreUserTranscriptUntil = time.Time{}
+	a.endOnlyTranscriptCutoff = time.Time{}
 	a.heldSTTEvents = nil
 	a.holdSTTWhileAgentSpeaking = false
 	a.userTurnMu.Unlock()
@@ -2742,30 +2751,35 @@ func cloneSpeechEvent(ev *stt.SpeechEvent) *stt.SpeechEvent {
 }
 
 func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.SpeechEvent) bool {
-	if a.adaptiveInterruptionActive() {
-		return false
-	}
-	if a == nil || ev == nil || len(ev.Alternatives) == 0 {
-		return false
-	}
-	alternative := ev.Alternatives[0]
-	if alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
+	if a == nil || ev == nil || len(ev.Alternatives) == 0 || a.adaptiveInterruptionActive() {
 		return false
 	}
 	a.userTurnMu.Lock()
+	defer a.userTurnMu.Unlock()
+	// Keep the cutoff for the playback window after accepting a valid late final.
+	if ev.SpeechStartTime == nil && ev.SpeechEndTime != nil {
+		return staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
+	}
 	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() {
-		a.userTurnMu.Unlock()
+	alternative := ev.Alternatives[0]
+	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
 		return false
 	}
 	transcriptEnd := a.userSpeechStartedAt.Add(time.Duration(alternative.EndTime * float64(time.Second)))
 	if transcriptEnd.Before(ignoreUntil) {
-		a.userTurnMu.Unlock()
 		return true
 	}
 	a.ignoreUserTranscriptUntil = time.Time{}
-	a.userTurnMu.Unlock()
 	return false
+}
+
+// Call with a snapshot of the cutoff. An absent or invalid anchor keeps its fallback.
+func staleEndOnlyFinal(ev *stt.SpeechEvent, cutoff time.Time) bool {
+	if ev.SpeechStartTime != nil || ev.SpeechEndTime == nil || cutoff.IsZero() {
+		return false
+	}
+	end := *ev.SpeechEndTime
+	return end > 0 && !math.IsInf(end, 0) && unixSecondsToTime(end).Before(cutoff)
 }
 
 func (a *AgentActivity) shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev *stt.SpeechEvent) bool {
@@ -3116,6 +3130,11 @@ func (a *AgentActivity) commitHeldBargeIn() bool {
 		return false
 	}
 	a.userTurnMu.Lock()
+	if !a.adaptiveInterruptionActive() {
+		a.heldSTTEvents = slices.DeleteFunc(a.heldSTTEvents, func(ev *stt.SpeechEvent) bool {
+			return ev != nil && ev.Type == stt.SpeechEventFinalTranscript && staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
+		})
+	}
 	var b strings.Builder
 	for _, ev := range a.heldSTTEvents {
 		if ev == nil || ev.Type != stt.SpeechEventFinalTranscript || len(ev.Alternatives) == 0 {

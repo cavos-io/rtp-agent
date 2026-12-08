@@ -6118,3 +6118,114 @@ func assertGooglePanicsWithMessage(t *testing.T, want string, fn func()) {
 	}()
 	fn()
 }
+
+type googleV2ResultClockTestRPC struct {
+	fakeGoogleV2StreamingRecognizeClient
+	responsesCh chan *speechv2pb.StreamingRecognizeResponse
+}
+
+func (rpc *googleV2ResultClockTestRPC) Recv() (*speechv2pb.StreamingRecognizeResponse, error) {
+	response, ok := <-rpc.responsesCh
+	if !ok {
+		if rpc.recvErr != nil {
+			return nil, rpc.recvErr
+		}
+		return nil, io.EOF
+	}
+	return response, nil
+}
+
+func TestChirp3FinalCarriesSelectedResultAudioEnd(t *testing.T) {
+	rpc := &googleV2ResultClockTestRPC{responsesCh: make(chan *speechv2pb.StreamingRecognizeResponse, 1)}
+	defer close(rpc.responsesCh)
+	provider := newGoogleSTTWithV2Client(&fakeGoogleV2SpeechClient{
+		streams: []speechv2pb.Speech_StreamingRecognizeClient{rpc},
+	}, WithGoogleSTTProject("voice-project"), WithGoogleSTTModel("chirp_3"))
+	stream, err := provider.Stream(context.Background(), "id-ID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if err := stream.PushFrame(&model.AudioFrame{
+		SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1600, Data: make([]byte, 3200),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now()
+	result := func(text string, offset time.Duration) *speechv2pb.StreamingRecognitionResult {
+		return &speechv2pb.StreamingRecognitionResult{
+			IsFinal: true, ResultEndOffset: durationpb.New(offset),
+			Alternatives: []*speechv2pb.SpeechRecognitionAlternative{{Transcript: text}},
+		}
+	}
+	rpc.responsesCh <- &speechv2pb.StreamingRecognizeResponse{
+		Results: []*speechv2pb.StreamingRecognitionResult{
+			result("selected", 50*time.Millisecond), result("another result", 90*time.Millisecond),
+		},
+	}
+	event, err := stream.Next()
+	if err != nil || event == nil || len(event.Alternatives) != 1 || event.Alternatives[0].Text != "selected" {
+		t.Fatalf("event=%#v, err=%v, want the selected final", event, err)
+	}
+	if event.SpeechStartTime != nil || event.SpeechEndTime == nil {
+		t.Fatalf("event=%#v, want end-only timing", event)
+	}
+	end := time.Unix(0, int64(*event.SpeechEndTime*1e9))
+	if end.Before(before.Add(-50*time.Millisecond-time.Microsecond)) || end.After(after.Add(-50*time.Millisecond+time.Microsecond)) {
+		t.Fatalf("end=%v, want 50 ms before the end of the pushed audio frame", end)
+	}
+}
+
+func TestChirp3ReplayFinalUsesOriginalAudioTime(t *testing.T) {
+	first := &googleV2ResultClockTestRPC{responsesCh: make(chan *speechv2pb.StreamingRecognizeResponse)}
+	first.recvErr = status.Error(codes.Unavailable, "reconnect after receiving audio")
+	second := &googleV2ResultClockTestRPC{responsesCh: make(chan *speechv2pb.StreamingRecognizeResponse, 2)}
+	second.sentCh = make(chan int, 4)
+	defer close(second.responsesCh)
+	provider := newGoogleSTTWithV2Client(&fakeGoogleV2SpeechClient{
+		streams: []speechv2pb.Speech_StreamingRecognizeClient{first, second},
+	}, WithGoogleSTTProject("voice-project"), WithGoogleSTTModel("chirp_3"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := provider.Stream(ctx, "id-ID")
+	if err != nil {
+		close(first.responsesCh)
+		t.Fatal(err)
+	}
+	before := time.Now()
+	err = stream.PushFrame(&model.AudioFrame{
+		SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1600, Data: make([]byte, 3200),
+	})
+	after := time.Now()
+	close(first.responsesCh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sent := 0; sent < 2; {
+		select {
+		case sent = <-second.sentCh:
+		case <-ctx.Done():
+			t.Fatal("replacement RPC did not receive the buffered frame")
+		}
+	}
+	for _, offset := range []time.Duration{100 * time.Millisecond, 500 * time.Millisecond} {
+		second.responsesCh <- &speechv2pb.StreamingRecognizeResponse{
+			Results: []*speechv2pb.StreamingRecognitionResult{{
+				IsFinal: true, ResultEndOffset: durationpb.New(offset),
+				Alternatives: []*speechv2pb.SpeechRecognitionAlternative{{Transcript: "replayed"}},
+			}},
+		}
+	}
+	event, err := stream.Next()
+	if err != nil || event == nil || event.SpeechEndTime == nil {
+		t.Fatalf("replayed event=%#v, err=%v, want mapped audio end", event, err)
+	}
+	end := time.Unix(0, int64(*event.SpeechEndTime*1e9))
+	if end.Before(before.Add(-time.Microsecond)) || end.After(after.Add(time.Microsecond)) {
+		t.Fatalf("replayed end=%v, want original frame time between %v and %v", end, before, after)
+	}
+	event, err = stream.Next()
+	if err != nil || event == nil || event.SpeechEndTime != nil {
+		t.Fatalf("out-of-range event=%#v, err=%v, want unknown audio timing", event, err)
+	}
+}
