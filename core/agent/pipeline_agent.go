@@ -881,8 +881,8 @@ func (va *PipelineAgent) emitSTTMetrics(ev *stt.SpeechEvent) {
 	if session == nil {
 		return
 	}
-	if session.activity != nil {
-		session.activity.OnMetricsCollected(metrics)
+	if activity := session.currentActivity(); activity != nil {
+		activity.OnMetricsCollected(metrics)
 		return
 	}
 	session.EmitMetricsCollected(metrics)
@@ -1356,7 +1356,9 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			}
 		}
 		waitForLLMGenerationDone(genData)
-		if genData.StreamErr != nil {
+		streamInterrupted := genData.StreamErr != nil && errors.Is(genData.StreamErr, context.Canceled) &&
+			opts.SpeechHandle != nil && opts.SpeechHandle.IsInterrupted()
+		if genData.StreamErr != nil && !streamInterrupted {
 			if !suppressContextCanceledError(ctx, session, opts.SpeechHandle, genData.StreamErr) {
 				va.logLLMError("LLM stream failed", genData.StreamErr, "llm_stream")
 				if opts.SpeechHandle != nil {
@@ -1368,7 +1370,9 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			session.UpdateAgentState(AgentStateListening)
 			return
 		}
-		va.emitLLMMetrics(session, genData)
+		if !streamInterrupted {
+			va.emitLLMMetrics(session, genData)
+		}
 
 		playoutOK := va.waitForAssistantPlayout(ctx, session, opts.SpeechHandle)
 		markTTSGenerationStoppedSpeaking(ttsGen)
@@ -1432,6 +1436,10 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			_ = opts.SpeechHandle.MarkGenerationDone()
 		}
 		closeReplyDone()
+		if streamInterrupted {
+			session.UpdateAgentState(AgentStateListening)
+			return
+		}
 
 		if len(genData.GeneratedFunctions) > 0 {
 			session.UpdateAgentState(AgentStateThinking)
@@ -1965,8 +1973,8 @@ func (va *PipelineAgent) waitForAssistantPlayout(ctx context.Context, session *A
 		va.session.Logger().Warnw("failed to wait for assistant playback", err)
 		return false
 	}
-	if session.activity != nil {
-		session.activity.holdUserTranscriptsUntil(time.Now())
+	if activity := session.currentActivity(); activity != nil {
+		activity.holdUserTranscriptsUntil(time.Now())
 	}
 	return true
 }
@@ -2036,8 +2044,8 @@ func (va *PipelineAgent) forwardedAssistantTextAfterInterruption(ctx context.Con
 		va.session.Logger().Warnw("failed to wait for interrupted playback", err)
 		return ""
 	}
-	if session.activity != nil {
-		session.activity.holdUserTranscriptsUntil(time.Now())
+	if activity := session.currentActivity(); activity != nil {
+		activity.holdUserTranscriptsUntil(time.Now())
 	}
 	committed := func(text, source string) string {
 		session.Logger().Infow("interrupted_speech.committed",
@@ -2159,8 +2167,8 @@ func (va *PipelineAgent) emitLLMMetrics(session *AgentSession, genData *LLMGener
 	if metrics.Duration > 0 {
 		metrics.TokensPerSecond = float64(metrics.CompletionTokens) / metrics.Duration
 	}
-	if session.activity != nil {
-		session.activity.OnMetricsCollected(metrics)
+	if activity := session.currentActivity(); activity != nil {
+		activity.OnMetricsCollected(metrics)
 		return
 	}
 	session.EmitMetricsCollected(metrics)
@@ -2463,12 +2471,13 @@ func (va *PipelineAgent) useTTSAlignedTranscript(session *AgentSession) bool {
 		return false
 	}
 	enabled := false
-	if session.activity != nil {
-		enabled = session.activity.UseTTSAlignedTranscript()
+	activity := session.currentActivity()
+	if activity != nil {
+		enabled = activity.UseTTSAlignedTranscript()
 	} else {
 		enabled = session.Options.UseTTSAlignedTranscript
 	}
-	if session.activity == nil && session.Agent != nil {
+	if activity == nil && session.Agent != nil {
 		if agent := session.Agent.GetAgent(); agent != nil {
 			if agent.UseTTSAlignedTranscriptSet || agent.UseTTSAlignedTranscript {
 				enabled = agent.UseTTSAlignedTranscript
@@ -2487,8 +2496,8 @@ func (va *PipelineAgent) ttsInferenceOptions(session *AgentSession) []TTSInferen
 	var opts []TTSInferenceOption
 	if session != nil {
 		opts = append(opts, withTTSMetricsHandler(func(metrics *telemetry.TTSMetrics) {
-			if session.activity != nil {
-				session.activity.OnMetricsCollected(metrics)
+			if activity := session.currentActivity(); activity != nil {
+				activity.OnMetricsCollected(metrics)
 				return
 			}
 			session.EmitMetricsCollected(metrics)
