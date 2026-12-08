@@ -1356,7 +1356,9 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			}
 		}
 		waitForLLMGenerationDone(genData)
-		if genData.StreamErr != nil {
+		streamInterrupted := genData.StreamErr != nil && errors.Is(genData.StreamErr, context.Canceled) &&
+			opts.SpeechHandle != nil && opts.SpeechHandle.IsInterrupted()
+		if genData.StreamErr != nil && !streamInterrupted {
 			if !suppressContextCanceledError(ctx, session, opts.SpeechHandle, genData.StreamErr) {
 				va.logLLMError("LLM stream failed", genData.StreamErr, "llm_stream")
 				if opts.SpeechHandle != nil {
@@ -1368,7 +1370,9 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			session.UpdateAgentState(AgentStateListening)
 			return
 		}
-		va.emitLLMMetrics(session, genData)
+		if !streamInterrupted {
+			va.emitLLMMetrics(session, genData)
+		}
 
 		playoutOK := va.waitForAssistantPlayout(ctx, session, opts.SpeechHandle)
 		markTTSGenerationStoppedSpeaking(ttsGen)
@@ -1432,6 +1436,10 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			_ = opts.SpeechHandle.MarkGenerationDone()
 		}
 		closeReplyDone()
+		if streamInterrupted {
+			session.UpdateAgentState(AgentStateListening)
+			return
+		}
 
 		if len(genData.GeneratedFunctions) > 0 {
 			session.UpdateAgentState(AgentStateThinking)

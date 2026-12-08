@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,5 +177,122 @@ func TestConcurrentCloseSoonAndStopCommitPrefix(t *testing.T) {
 		if stored := assistantText(handle); stored == "" || !strings.HasPrefix(full, stored) {
 			t.Fatalf("iteration %d: stored %q, want a non-empty prefix", i, stored)
 		}
+	}
+}
+
+type openStreamLLM struct {
+	scriptedLLM
+	toolCall bool
+}
+
+func (l *openStreamLLM) Chat(ctx context.Context, _ *llm.ChatContext, _ ...llm.ChatOption) (llm.LLMStream, error) {
+	return &openStreamLLMStream{ctx: ctx, toolCall: l.toolCall}, nil
+}
+
+type openStreamLLMStream struct {
+	ctx      context.Context
+	toolCall bool
+	sent     int
+}
+
+func (s *openStreamLLMStream) Next() (*llm.ChatChunk, error) {
+	s.sent++
+	if s.sent == 1 {
+		return &llm.ChatChunk{Delta: &llm.ChoiceDelta{Content: reproReply, Flush: true}}, nil
+	}
+	if s.sent == 2 && s.toolCall {
+		return &llm.ChatChunk{Delta: &llm.ChoiceDelta{ToolCalls: []llm.FunctionToolCall{{
+			Type: "function", Name: "end_call", CallID: "call_end", Arguments: `{}`,
+		}}}}, nil
+	}
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+func (*openStreamLLMStream) Close() error { return nil }
+
+func TestInterruptDuringOpenLLMStreamStoresHeardPrefix(t *testing.T) {
+	cases := map[string]func(t *testing.T, h *interruptHarness){
+		"stop": func(t *testing.T, h *interruptHarness) { stopSession(t, h.session) },
+		"barge-in": func(t *testing.T, h *interruptHarness) {
+			if err := h.session.Interrupt(false); err != nil {
+				t.Fatalf("Interrupt error = %v", err)
+			}
+		},
+	}
+	for name, interrupt := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newLLMHarness(t, &openStreamLLM{}, 20*time.Millisecond, 4*time.Second)
+			var mu sync.Mutex
+			seen := 0
+			h.session.On("conversation_item_added", func(ev agent.Event) {
+				e, ok := ev.(*agent.ConversationItemAddedEvent)
+				if !ok {
+					return
+				}
+				if msg, ok := e.Item.(*llm.ChatMessage); ok && msg.Role == llm.ChatRoleAssistant {
+					mu.Lock()
+					seen++
+					mu.Unlock()
+				}
+			})
+			handle, err := h.session.GenerateReply(context.Background(), "halo")
+			if err != nil {
+				t.Fatalf("GenerateReply error = %v", err)
+			}
+			h.waitEncodedAll(t, time.Second)
+
+			interrupt(t, h)
+			waitHandle(t, handle)
+
+			stored := assistantText(handle)
+			if stored == "" || !strings.HasPrefix(reproReply, stored) || len(stored) > len(reproReply)/2 {
+				t.Fatalf("stored %q (%d of %d chars) after encoding %v", stored, len(stored), len(reproReply), h.enc.encodedAll(time.Time{}))
+			}
+			msgs := assistantMessages(h.session)
+			if len(msgs) != 1 || !msgs[0].Interrupted {
+				t.Fatalf("ChatCtx assistant messages = %d (want 1, interrupted)", len(msgs))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if seen != 1 {
+				t.Fatalf("listener saw %d assistant items, want 1", seen)
+			}
+		})
+	}
+}
+
+type countingTool struct{ calls atomic.Int32 }
+
+func (*countingTool) ID() string                 { return "end_call" }
+func (*countingTool) Name() string               { return "end_call" }
+func (*countingTool) Description() string        { return "" }
+func (*countingTool) Parameters() map[string]any { return nil }
+func (c *countingTool) Execute(context.Context, string) (string, error) {
+	c.calls.Add(1)
+	return "", nil
+}
+
+func TestInterruptDuringOpenLLMStreamSkipsStreamedToolCalls(t *testing.T) {
+	h := newLLMHarness(t, &openStreamLLM{toolCall: true}, 20*time.Millisecond, 4*time.Second)
+	tool := &countingTool{}
+	h.session.Tools = []llm.Tool{tool}
+	handle, err := h.session.GenerateReply(context.Background(), "halo")
+	if err != nil {
+		t.Fatalf("GenerateReply error = %v", err)
+	}
+	h.waitEncodedAll(t, time.Second)
+
+	if err := h.session.Interrupt(false); err != nil {
+		t.Fatalf("Interrupt error = %v", err)
+	}
+	waitHandle(t, handle)
+	time.Sleep(200 * time.Millisecond)
+
+	if stored := assistantText(handle); stored == "" || !strings.HasPrefix(reproReply, stored) {
+		t.Fatalf("stored %q, want a non-empty prefix", stored)
+	}
+	if got := tool.calls.Load(); got != 0 {
+		t.Fatalf("tool executed %d times from an interrupted, still-open stream", got)
 	}
 }

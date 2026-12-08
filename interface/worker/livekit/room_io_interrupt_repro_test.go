@@ -318,8 +318,13 @@ func (e *markerEncoder) encodedAll(after time.Time) time.Duration {
 
 func newLLMReplyHarness(t *testing.T, chunk, total time.Duration, replies ...string) *interruptHarness {
 	t.Helper()
+	return newLLMHarness(t, &scriptedLLM{replies: replies}, chunk, total)
+}
+
+func newLLMHarness(t *testing.T, model llm.LLM, chunk, total time.Duration) *interruptHarness {
+	t.Helper()
 	session := agent.NewAgentSession(agent.NewAgent("test"), nil, agent.AgentSessionOptions{})
-	session.LLM = &scriptedLLM{replies: replies}
+	session.LLM = model
 	session.TTS = &markedTTS{frameDur: chunk, total: total}
 	enc := &markerEncoder{}
 	rio := &RoomIO{AgentSession: session, audioTrack: newRoomIOTestAudioTrack(t), encoder: enc}
