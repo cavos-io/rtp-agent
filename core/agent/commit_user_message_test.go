@@ -37,6 +37,33 @@ func TestCommitUserMessageStampsSpeechStart(t *testing.T) {
 	}
 }
 
+func TestCommitUserMessageWithSharedContextKeepsLaterRepliesAfterUser(t *testing.T) {
+	agent := NewAgent("test")
+	session := NewAgentSession(agent, nil, AgentSessionOptions{})
+	session.ChatCtx = agent.ChatCtx
+	activity := NewAgentActivity(agent, session)
+
+	origin := time.Unix(1_700_000_000, 0)
+	greeting := &llm.ChatMessage{Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "hello"}}, CreatedAt: origin}
+	reask := &llm.ChatMessage{Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "please repeat"}}, CreatedAt: origin.Add(4 * time.Second)}
+	agent.ChatCtx.Append(greeting)
+	agent.ChatCtx.Append(reask)
+
+	user := &llm.ChatMessage{
+		Role:      llm.ChatRoleUser,
+		Content:   []llm.ChatContent{{Text: "yes correct"}},
+		CreatedAt: origin.Add(6 * time.Second),
+		Metrics:   map[string]any{"started_speaking_at": timeToUnixSeconds(origin.Add(time.Second))},
+	}
+	activity.commitUserMessage(user)
+	reply := &llm.ChatMessage{Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "thanks"}}, CreatedAt: origin.Add(7 * time.Second)}
+	session.EmitConversationItemAdded(reply)
+
+	if items := agent.ChatCtx.Items; len(items) != 4 || items[0] != greeting || items[1] != reask || items[2] != user || items[3] != reply {
+		t.Fatalf("shared ChatCtx = %#v, want greeting, reask, user, reply", items)
+	}
+}
+
 func TestCommitUserMessageKeepsCommitTimeForUnusableSpeechStart(t *testing.T) {
 	origin := time.Unix(1_700_000_000, 0)
 	committedAt := origin.Add(10 * time.Second)
