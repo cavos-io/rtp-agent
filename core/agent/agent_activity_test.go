@@ -7078,6 +7078,7 @@ func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(
 	activity.queueMu.Unlock()
 	defer reply.MarkDone()
 
+	activity.OnInterimTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya", Confidence: 0.9}}})
 	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya tagihan", Confidence: 0.9}}})
 
 	select {
@@ -7086,21 +7087,75 @@ func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(
 	case <-time.After(150 * time.Millisecond):
 	}
 	if reply.IsInterrupted() {
-		t.Fatal("late final with no new speech interrupted the in-flight reply")
+		t.Fatal("late transcript with no new speech interrupted the in-flight reply")
 	}
+	waitForUserMessages(t, agent, "halo", "saya mau tanya tagihan")
+	activity.userTurnMu.Lock()
+	pending, interim := activity.pendingUserTranscriptPresent, activity.pendingInterimTranscript
+	activity.userTurnMu.Unlock()
+	if pending || interim != "" {
+		t.Fatalf("pending final=%v interim=%q, want late transcripts kept out of the next turn", pending, interim)
+	}
+}
+
+func waitForUserMessages(t *testing.T, agent *turnCompletedAgent, want ...string) {
+	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
 		texts := userMessageTexts(agent)
-		if slices.Equal(texts, []string{"halo", "saya mau tanya tagihan"}) {
-			break
+		if slices.Equal(texts, want) {
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("user messages = %q, want late final stored after the committed turn", texts)
+			t.Fatalf("user messages = %q, want %q", texts, want)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if activity.pendingFinalTranscriptPresent() {
-		t.Fatal("late final leaked into the pending user turn")
+}
+
+func TestAgentActivityHeldLateFinalReplayedAfterReplyIsStoredWithoutNewReply(t *testing.T) {
+	agent, activity := newLateFinalTestActivity(t)
+	activity.Session.activity = activity
+	speakAndCommitTurn(t, agent, activity, "halo")
+
+	activity.Session.UpdateAgentState(AgentStateSpeaking)
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "halo apa kabar", Confidence: 0.9}}})
+	activity.Session.UpdateAgentState(AgentStateListening)
+
+	select {
+	case msg := <-agent.turns:
+		t.Fatalf("held late final opened a new turn after the reply: %q", msg.TextContent())
+	case <-time.After(150 * time.Millisecond):
+	}
+	waitForUserMessages(t, agent, "halo", "halo apa kabar")
+}
+
+func TestAgentActivityFinalAfterSyntheticEndOfSpeechIsAnswered(t *testing.T) {
+	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 2)}
+	agent.TurnDetection = TurnDetectionModeVAD
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01, MaxEndpointingDelay: 0.02})
+	activity := NewAgentActivity(agent, session)
+	t.Cleanup(activity.Stop)
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "halo", Confidence: 0.9}}})
+	activity.onSyntheticEndOfSpeech()
+	select {
+	case <-agent.turns:
+	case <-time.After(time.Second):
+		t.Fatal("synthetic end of speech did not commit the turn")
+	}
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya", Confidence: 0.9}}})
+	select {
+	case msg := <-agent.turns:
+		if msg.TextContent() != "saya mau tanya" {
+			t.Fatalf("turn message text = %q, want final after stalled VAD", msg.TextContent())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("final after a synthetic end of speech was not answered; a stalled VAD emits no new start")
 	}
 }
 
