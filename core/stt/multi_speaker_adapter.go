@@ -357,6 +357,9 @@ func (w *multiSpeakerAdapterWrapper) sendErr(err error) {
 	}
 	w.mu.Lock()
 	w.terminalErr = err
+	// Publish terminal state before Next can observe the error.
+	w.closed = true
+	w.closeInputLocked()
 	w.mu.Unlock()
 	select {
 	case w.errCh <- err:
