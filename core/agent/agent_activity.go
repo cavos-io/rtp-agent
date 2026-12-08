@@ -4190,11 +4190,34 @@ func (a *AgentActivity) commitUserMessage(msg *llm.ChatMessage) {
 	if a.Agent.ChatCtx == nil {
 		a.Agent.ChatCtx = llm.NewChatContext()
 	}
+	if msg.Role == llm.ChatRoleUser {
+		stampUserSpeechStart(a.Agent.ChatCtx, msg)
+	}
 	a.Agent.ChatCtx.Append(msg)
 	chatCtxMu.Unlock()
 	if a.Session != nil {
 		a.Session.EmitConversationItemAdded(msg)
 	}
+}
+
+func stampUserSpeechStart(chatCtx *llm.ChatContext, msg *llm.ChatMessage) {
+	started, ok := msg.Metrics["started_speaking_at"].(float64)
+	if !ok || started <= 0 || math.IsInf(started, 0) {
+		return
+	}
+	at := unixSecondsToTime(started)
+	if at.After(msg.CreatedAt) {
+		return
+	}
+	for i := len(chatCtx.Items) - 1; i >= 0; i-- {
+		if prev, ok := chatCtx.Items[i].(*llm.ChatMessage); ok && prev.Role == llm.ChatRoleUser {
+			if !at.After(prev.CreatedAt) {
+				return
+			}
+			break
+		}
+	}
+	msg.CreatedAt = at
 }
 
 func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confidence float64) {
