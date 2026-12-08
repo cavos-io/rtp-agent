@@ -2262,7 +2262,12 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 		a.Session.Logger().Debugw("dropping stale interim transcript before agent speech end", "transcript", transcript)
 		return
 	}
+	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
+	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+		a.userTurnMu.Unlock()
+		return
+	}
 	preflightTranscript := ""
 	preflightConfidence := 0.0
 	if ev != nil && ev.Type == stt.SpeechEventPreflightTranscript && transcript != "" {
@@ -4687,7 +4692,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			if info.FromInterimFallback {
 				a.interimCommittedTurn = true
 			}
-			if vadTurn {
+			if vadTurn && !a.syntheticEOU {
 				a.committedSpeechSeq = turnSeq
 			}
 			if len(a.pendingSTTRequestIDs) > 0 {
