@@ -17,6 +17,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/audio"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/llm"
+	"github.com/cavos-io/rtp-agent/library/logger"
 	cavosmath "github.com/cavos-io/rtp-agent/library/math"
 	"github.com/cavos-io/rtp-agent/library/telemetry"
 	"github.com/cavos-io/rtp-agent/library/utils/images"
@@ -412,7 +413,7 @@ func NewRealtimeModel(apiKey string, opts ...RealtimeOption) (*RealtimeModel, er
 			location = defaultGoogleRealtimeLocation
 		}
 		if project == "" || location == "" {
-			return nil, errors.New("Project is required for VertexAI via project option or GOOGLE_CLOUD_PROJECT environment variable")
+			return nil, errors.New("project is required for VertexAI via project option or GOOGLE_CLOUD_PROJECT environment variable")
 		}
 		apiKey = ""
 	} else {
@@ -906,7 +907,7 @@ func googleRealtimeChatContextTurns(chatCtx *llm.ChatContext) ([]*genai.Content,
 	return turns, nil
 }
 
-func googleRealtimeToolResponses(chatCtx *llm.ChatContext, vertexAI bool, scheduling any) []*genai.FunctionResponse {
+func googleRealtimeToolResponses(chatCtx *llm.ChatContext, vertexAI bool, scheduling any, silentScheduling bool) []*genai.FunctionResponse {
 	responses := make([]*genai.FunctionResponse, 0)
 	for _, item := range chatCtx.Items {
 		output, ok := item.(*llm.FunctionCallOutput)
@@ -926,6 +927,13 @@ func googleRealtimeToolResponses(chatCtx *llm.ChatContext, vertexAI bool, schedu
 			response.Scheduling = value
 		case string:
 			response.Scheduling = genai.FunctionResponseScheduling(value)
+		}
+		if output.SuppressReply {
+			if !vertexAI && silentScheduling {
+				response.Scheduling = genai.FunctionResponseSchedulingSilent
+			} else {
+				logger.Logger.Warnw("Gemini may reply to a silent tool result; silent scheduling requires non-blocking tools on the Gemini API", nil, "tool", output.Name)
+			}
 		}
 		if !vertexAI {
 			response.ID = output.CallID
@@ -1106,7 +1114,10 @@ func (s *googleRealtimeSession) UpdateChatContext(chatCtx *llm.ChatContext) erro
 			}
 		}
 	}
-	responses := googleRealtimeToolResponses(appendCtx, s.vertexAI, s.currentToolResponseScheduling())
+	s.mu.Lock()
+	scheduling, behavior := s.toolResponseScheduling, googleRealtimeToolBehavior(s.toolBehavior)
+	s.mu.Unlock()
+	responses := googleRealtimeToolResponses(appendCtx, s.vertexAI, scheduling, behavior == genai.BehaviorNonBlocking)
 	if len(responses) == 0 {
 		s.chatCtx = nextCtx
 		return nil
@@ -1380,15 +1391,6 @@ func (s *googleRealtimeSession) updateToolResponseScheduling(scheduling any) {
 	s.mu.Lock()
 	s.toolResponseScheduling = scheduling
 	s.mu.Unlock()
-}
-
-func (s *googleRealtimeSession) currentToolResponseScheduling() any {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.toolResponseScheduling
 }
 
 func googleRealtimeCloneLiveConfig(config *genai.LiveConnectConfig) *genai.LiveConnectConfig {

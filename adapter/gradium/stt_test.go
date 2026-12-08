@@ -245,6 +245,15 @@ func TestGradiumSTTStreamSendsSetupAudioAndCloseMessages(t *testing.T) {
 		}
 		audioCh <- decodeGradiumMessage(t, audioPayload)
 
+		var flush map[string]any
+		if err := conn.ReadJSON(&flush); err != nil || flush["type"] != "flush" || flush["flush_id"] != float64(1) {
+			t.Errorf("flush = %v, err = %v", flush, err)
+			return
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "flushed", "flush_id": 1}); err != nil {
+			t.Error(err)
+			return
+		}
 		_, closePayload, err := conn.ReadMessage()
 		if err != nil {
 			t.Errorf("read close: %v", err)
@@ -296,6 +305,10 @@ func TestGradiumSTTStreamSendsSetupAudioAndCloseMessages(t *testing.T) {
 	audio := receiveGradiumMessage(t, audioCh, "audio")
 	if audio["type"] != "audio" || audio["audio"] != base64.StdEncoding.EncodeToString([]byte{0x01, 0x02}) {
 		t.Fatalf("audio = %#v, want base64 audio message", audio)
+	}
+	event, err = stream.Next()
+	if err != nil || event.Type != stt.SpeechEventFinalTranscript || event.Alternatives[0].Text != "hello" {
+		t.Fatalf("flush final = %v, err = %v", event, err)
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("Close returned error: %v", err)
@@ -713,7 +726,7 @@ func TestGradiumSTTPushFrameBuffersReferenceAudioChunks(t *testing.T) {
 			t.Errorf("read setup: %v", err)
 			return
 		}
-		for i := 0; i < 2; i++ {
+		for i := 0; i < 3; i++ {
 			_, payload, err := conn.ReadMessage()
 			if err != nil {
 				t.Errorf("read audio %d: %v", i, err)

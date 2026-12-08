@@ -6398,3 +6398,22 @@ func (ultravoxRealtimeRawMalformedAnyOfTool) ParseFunctionTools(string) (map[str
 		},
 	}, nil
 }
+
+func TestUltravoxRealtimeStopResponseListens(t *testing.T) {
+	model, err := NewRealtimeModel("test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := model.Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := rt.(*realtimeSession)
+	defer s.Close()
+	ctx := llm.NewChatContext()
+	ctx.Append(&llm.FunctionCallOutput{CallID: "silent", Name: "lookup", SuppressReply: true})
+	if err := s.UpdateChatContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireUltravoxRealtimeClientEvent(t, s, map[string]any{"type": "client_tool_result", "invocationId": "silent", "result": "", "agentReaction": "listens", "responseType": "tool-response"})
+}

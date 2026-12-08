@@ -3,13 +3,16 @@ package cavos
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/cavos-io/rtp-agent/adapter/cavos/spec"
 	"github.com/cavos-io/rtp-agent/adapter/pipecat"
@@ -35,17 +38,50 @@ const (
 // SmartTurnServiceV1 service. The client extracts mel features locally and ships
 // the mel spectrogram; the server runs ONNX inference only.
 type SmartTurn struct {
-	conn         *grpc.ClientConn
-	client       spec.SmartTurnServiceV1Client
-	addr         string
-	sampleRate   int
-	maxAudioSecs int
-	extractor    *pipecat.WhisperFeatureExtractor
-	mu           sync.Mutex
-	closed       bool
+	unlikelyThreshold  *float64
+	minSilenceDuration time.Duration
+	predictionTimeout  time.Duration
+	conn               *grpc.ClientConn
+	client             spec.SmartTurnServiceV1Client
+	addr               string
+	sampleRate         int
+	maxAudioSecs       int
+	extractor          *pipecat.WhisperFeatureExtractor
+	mu                 sync.Mutex
+	closed             bool
 }
 
 type SmartTurnOption func(*SmartTurn)
+
+// WithMinSilenceDuration sets the silence required before requesting a prediction.
+// The default is 200 ms. Non-positive durations are ignored.
+func WithMinSilenceDuration(duration time.Duration) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if duration > 0 {
+			s.minSilenceDuration = duration
+		}
+	}
+}
+
+// WithPredictionTimeout sets the streaming prediction budget enforced by the agent.
+// The default is one second. Non-positive timeouts are ignored.
+func WithPredictionTimeout(timeout time.Duration) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if timeout > 0 {
+			s.predictionTimeout = timeout
+		}
+	}
+}
+
+// WithUnlikelyThreshold sets the completion cutoff for probabilities in [0, 1].
+// By default the remote service supplies the completion verdict.
+func WithUnlikelyThreshold(threshold float64) SmartTurnOption {
+	return func(s *SmartTurn) {
+		if threshold >= 0 && threshold <= 1 {
+			s.unlikelyThreshold = &threshold
+		}
+	}
+}
 
 func WithSmartTurnAddr(addr string) SmartTurnOption {
 	return func(s *SmartTurn) {
@@ -73,10 +109,12 @@ func WithSmartTurnMaxAudioSecs(secs int) SmartTurnOption {
 
 func NewSmartTurn(opts ...SmartTurnOption) (*SmartTurn, error) {
 	s := &SmartTurn{
-		addr:         defaultSmartTurnGRPCAddr,
-		sampleRate:   defaultSmartTurnSampleRate,
-		maxAudioSecs: defaultSmartTurnMaxAudioSecs,
-		extractor:    pipecat.NewWhisperFeatureExtractor(),
+		minSilenceDuration: 200 * time.Millisecond,
+		predictionTimeout:  time.Second,
+		addr:               defaultSmartTurnGRPCAddr,
+		sampleRate:         defaultSmartTurnSampleRate,
+		maxAudioSecs:       defaultSmartTurnMaxAudioSecs,
+		extractor:          pipecat.NewWhisperFeatureExtractor(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -117,13 +155,20 @@ func (s *SmartTurn) predict(ctx context.Context, samples []float32) (agent.Audio
 		TimeSteps: smartTurnTimeSteps,
 	})
 	if err != nil {
-		logger.Logger.Errorw("smart_turn.grpc_failed", err, "addr", s.addr)
+		if errors.Is(ctx.Err(), context.Canceled) && status.Code(err) == codes.Canceled {
+			logger.Logger.Debugw("smart_turn.grpc_canceled", "addr", s.addr, "error", err)
+		} else {
+			logger.Logger.Errorw("smart_turn.grpc_failed", err, "addr", s.addr)
+		}
 		return agent.AudioTurnResult{}, fmt.Errorf("cavos smart turn predict: %w", err)
 	}
 	result := agent.AudioTurnResult{
 		Probability: float64(resp.GetProbability()),
 		InferenceMs: float64(resp.GetInferenceMs()),
 		IsComplete:  resp.GetIsComplete(),
+	}
+	if s.unlikelyThreshold != nil {
+		result.IsComplete = result.Probability >= *s.unlikelyThreshold
 	}
 	logger.Logger.Infow("smart_turn.grpc_result",
 		"probability", result.Probability,
@@ -145,8 +190,8 @@ func (s *SmartTurn) Close() error {
 	return nil
 }
 
-func (*SmartTurn) Capabilities() agent.TurnDetectorCapabilities {
-	return agent.TurnDetectorCapabilities{Input: agent.TurnDetectorInputAudio, MinSilenceDuration: 200 * time.Millisecond}
+func (s *SmartTurn) Capabilities() agent.TurnDetectorCapabilities {
+	return agent.TurnDetectorCapabilities{Input: agent.TurnDetectorInputAudio, MinSilenceDuration: s.minSilenceDuration}
 }
 
 // framesToMono resamples each PCM16 frame to sampleRate and downmixes to mono,

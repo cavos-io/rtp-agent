@@ -157,11 +157,26 @@ func newSmartTurnONNXRunner(modelPath string, runtimeLibPath string) (*smartTurn
 	if err := initializeSmartTurnONNXRuntime(runtimeLibPath); err != nil {
 		return nil, err
 	}
+	options, err := ort.NewSessionOptions()
+	if err != nil {
+		return nil, fmt.Errorf("create smart turn ONNX session options: %w", err)
+	}
+	defer options.Destroy()
+	// Match build_session in Smart Turn's inference.py.
+	if err := options.SetExecutionMode(ort.ExecutionModeSequential); err != nil {
+		return nil, fmt.Errorf("set smart turn ONNX execution mode: %w", err)
+	}
+	if err := options.SetInterOpNumThreads(1); err != nil {
+		return nil, fmt.Errorf("set smart turn ONNX inter-op threads: %w", err)
+	}
+	if err := options.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll); err != nil {
+		return nil, fmt.Errorf("set smart turn ONNX graph optimization level: %w", err)
+	}
 	session, err := ort.NewDynamicAdvancedSession(
 		modelPath,
 		[]string{smartTurnONNXInputName},
 		[]string{smartTurnONNXOutputName},
-		nil,
+		options,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create pipecat smart turn ONNX session: %w", err)

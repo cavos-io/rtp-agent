@@ -21,26 +21,34 @@ import (
 )
 
 type STT struct {
-	mu             sync.Mutex
-	model          string
-	language       string
-	encoding       string
-	sampleRate     int
-	extraKwargs    map[string]any
-	fallbackModels []FallbackModel
-	connectOptions *APIConnectOptions
-	streams        map[*inferenceSTTStream]struct{}
-	apiKey         string
-	apiSecret      string
-	baseURL        string
-	dialWebsocket  inferenceSTTDialer
-	closed         bool
+	externalEndpointing bool
+	mu                  sync.Mutex
+	model               string
+	language            string
+	encoding            string
+	sampleRate          int
+	extraKwargs         map[string]any
+	fallbackModels      []FallbackModel
+	connectOptions      *APIConnectOptions
+	streams             map[*inferenceSTTStream]struct{}
+	apiKey              string
+	apiSecret           string
+	baseURL             string
+	dialWebsocket       inferenceSTTDialer
+	closed              bool
 }
 
 type STTOption func(*STT)
 
 type inferenceSTTDialer func(ctx context.Context, endpoint string, header http.Header) (inferenceWebsocketConn, error)
 
+func WithSTTExternalEndpointing(enabled bool) STTOption {
+	return func(s *STT) { s.externalEndpointing = enabled }
+}
+func (s *STT) manualFlush() bool {
+	provider, _, _ := strings.Cut(s.model, "/")
+	return s.externalEndpointing && provider == "assemblyai"
+}
 func WithSTTModel(model string) STTOption {
 	return func(s *STT) {
 		modelName, language := sttModelAndLanguage(model, "")
@@ -187,6 +195,7 @@ func (s *STT) InputSampleRate() uint32 {
 func (s *STT) Capabilities() stt.STTCapabilities {
 	return stt.STTCapabilities{
 		Streaming:         true,
+		ManualFlush:       s.manualFlush(),
 		InterimResults:    true,
 		Diarization:       sttDiarizationEnabled(s.extraKwargs),
 		AlignedTranscript: "word",
@@ -257,6 +266,9 @@ func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream,
 		eventCh:   make(chan *stt.SpeechEvent, 100),
 	}
 
+	if s.manualFlush() {
+		stream.manualAudio = audio.NewAudioByteStream(uint32(s.sampleRate), 1, uint32(s.sampleRate/20))
+	}
 	if !s.registerStream(stream) {
 		stream.Close()
 		return nil, io.ErrClosedPipe
@@ -477,7 +489,10 @@ func sttModelAndLanguage(model string, language string) (string, string) {
 	return modelName, language
 }
 
+func (s *inferenceSTTStream) ManualFlush() bool { return s.manualAudio != nil }
+
 type inferenceSTTStream struct {
+	manualAudio     *audio.AudioByteStream
 	stt             *STT
 	conn            inferenceWebsocketConn
 	ctx             context.Context
@@ -538,6 +553,14 @@ func (s *inferenceSTTStream) PushFrame(frame *model.AudioFrame) error {
 		return err
 	}
 	s.audioDuration += audio.CalculateFrameDuration(frame)
+	if s.manualAudio != nil {
+		for _, chunk := range s.manualAudio.Push(frame.Data) {
+			if err := s.writeAudio(chunk.Data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	s.audioCh <- frame
 	return nil
 }
@@ -569,6 +592,15 @@ func (s *inferenceSTTStream) EndInput() error {
 }
 
 func (s *inferenceSTTStream) flushLocked() error {
+	if s.manualAudio != nil {
+		for _, chunk := range s.manualAudio.Flush() {
+			padded := make([]byte, s.manualAudio.SamplesPerChannel*2)
+			copy(padded, chunk.Data)
+			if err := s.writeAudio(padded); err != nil {
+				return err
+			}
+		}
+	}
 	endPkt := map[string]interface{}{
 		"type": "session.finalize",
 	}
@@ -729,6 +761,9 @@ func floatFromMapDefault(data map[string]interface{}, key string, fallback float
 	return value
 }
 
+func (s *inferenceSTTStream) writeAudio(data []byte) error {
+	return s.conn.WriteJSON(map[string]interface{}{"type": "input_audio", "audio": base64.StdEncoding.EncodeToString(data)})
+}
 func (s *inferenceSTTStream) run() {
 	defer s.Close()
 
@@ -743,18 +778,12 @@ func (s *inferenceSTTStream) run() {
 					return
 				}
 
-				base64Audio := base64.StdEncoding.EncodeToString(frame.Data)
-				audioMsg := map[string]interface{}{
-					"type":  "input_audio",
-					"audio": base64Audio,
-				}
-
 				s.mu.Lock()
 				if s.closed {
 					s.mu.Unlock()
 					return
 				}
-				err := s.conn.WriteJSON(audioMsg)
+				err := s.writeAudio(frame.Data)
 				s.mu.Unlock()
 
 				if err != nil {

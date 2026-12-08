@@ -193,6 +193,7 @@ func TestLLMErrorUnmarshalJSONRejectsMissingReferenceFields(t *testing.T) {
 
 func TestCompletionUsageJSONMatchesReferencePayload(t *testing.T) {
 	data, err := json.Marshal(CompletionUsage{
+		ReasoningTokens:     4,
 		CompletionTokens:    7,
 		PromptTokens:        11,
 		PromptCachedTokens:  3,
@@ -221,6 +222,10 @@ func TestCompletionUsageJSONMatchesReferencePayload(t *testing.T) {
 		t.Fatalf("Go field name CompletionTokens serialized in payload: %s", data)
 	}
 
+	var decoded CompletionUsage
+	if err := json.Unmarshal(data, &decoded); err != nil || decoded.ReasoningTokens != 4 {
+		t.Fatalf("reasoning tokens round trip = %d, %v", decoded.ReasoningTokens, err)
+	}
 	var minimal CompletionUsage
 	if err := json.Unmarshal([]byte(`{"completion_tokens":7,"prompt_tokens":11,"total_tokens":18,"service_tier":null}`), &minimal); err != nil {
 		t.Fatalf("Unmarshal minimal CompletionUsage returned error: %v", err)
@@ -900,7 +905,7 @@ func TestRealtimeCapabilitiesMarshalJSONMatchesReferencePayload(t *testing.T) {
 		MutableInstructions:     true,
 		MutableTools:            true,
 		PerResponseToolChoice:   true,
-		SupportsSay:             true,
+		SupportsSay:             true, CanDisableTurnDetection: true, EagerToolOutputs: true, SupportsOverlappingSpeech: true,
 	})
 	if err != nil {
 		t.Fatalf("Marshal RealtimeCapabilities returned error: %v", err)
@@ -921,7 +926,7 @@ func TestRealtimeCapabilitiesMarshalJSONMatchesReferencePayload(t *testing.T) {
 		"mutable_instructions":       true,
 		"mutable_tools":              true,
 		"per_response_tool_choice":   true,
-		"supports_say":               true,
+		"supports_say":               true, "can_disable_turn_detection": true, "eager_tool_outputs": true, "supports_overlapping_speech": true,
 	}
 	if !reflect.DeepEqual(payload, want) {
 		t.Fatalf("marshaled RealtimeCapabilities = %#v, want %#v", payload, want)

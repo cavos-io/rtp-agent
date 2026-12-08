@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
@@ -548,8 +549,7 @@ func TestRtzrSTTStreamSendsAudioFlushAndCloseMessages(t *testing.T) {
 			case websocket.BinaryMessage:
 				audioCh <- append([]byte(nil), payload...)
 			case websocket.TextMessage:
-				textCh <- string(payload)
-				return
+				textCh <- strings.TrimSpace(string(payload))
 			}
 		}
 	})
@@ -614,91 +614,23 @@ func TestRtzrSTTStreamSendsAudioFlushAndCloseMessages(t *testing.T) {
 	if got := receiveRtzrBytes(t, audioCh); !bytes.Equal(got, tail) {
 		t.Fatalf("flush audio = %v, want pending tail bytes", got)
 	}
-	if got := receiveRtzrString(t, textCh, "flush"); got != "EOS" {
-		t.Fatalf("flush = %q, want EOS", got)
-	}
-	if err := stream.Close(); err != nil {
-		t.Fatalf("Close returned error: %v", err)
-	}
-}
-
-func TestRtzrSTTFlushEndsSegmentBeforeNextAudioLikeReference(t *testing.T) {
-	var mu sync.Mutex
-	dialCount := 0
-	audioCh := make(chan []byte, 2)
-	textCh := make(chan string, 2)
-	closedCh := make(chan int, 2)
-	dialer := newRtzrTestWebsocketDialer(t, func(conn *websocket.Conn, r *http.Request) {
-		mu.Lock()
-		dialCount++
-		index := dialCount
-		mu.Unlock()
-		defer func() { closedCh <- index }()
-
-		msgType, payload, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("read audio on dial %d: %v", index, err)
-			return
-		}
-		if msgType != websocket.BinaryMessage {
-			t.Errorf("message type on dial %d = %d, want binary audio", index, msgType)
-			return
-		}
-		audioCh <- append([]byte(nil), payload...)
-
-		msgType, payload, err = conn.ReadMessage()
-		if err != nil {
-			t.Errorf("read EOS on dial %d: %v", index, err)
-			return
-		}
-		if msgType != websocket.TextMessage {
-			t.Errorf("message type on dial %d = %d, want text EOS", index, msgType)
-			return
-		}
-		textCh <- string(payload)
-	})
-
-	provider := NewRtzrSTT("client-id",
-		WithRtzrAccessToken("access-token"),
-		WithRtzrWSBase("ws://rtzr.test"),
-		dialer,
-	)
-	stream, err := provider.Stream(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Stream returned error: %v", err)
-	}
-	frame := &model.AudioFrame{Data: bytes.Repeat([]byte{0x01}, 1600)}
-
-	if err := stream.PushFrame(frame); err != nil {
-		t.Fatalf("first PushFrame returned error: %v", err)
-	}
-	if got := receiveRtzrBytes(t, audioCh); len(got) != len(frame.Data) {
-		t.Fatalf("first audio length = %d, want %d", len(got), len(frame.Data))
+	if got := receiveRtzrString(t, textCh, "flush"); got != `{"type":"Finalize"}` {
+		t.Fatalf("flush = %q, want Finalize", got)
 	}
 	if err := stream.Flush(); err != nil {
-		t.Fatalf("first Flush returned error: %v", err)
+		t.Fatal(err)
 	}
-	if got := receiveRtzrString(t, textCh, "first flush"); got != "EOS" {
-		t.Fatalf("first flush = %q, want EOS", got)
-	}
-	if got := receiveRtzrCloseIndex(t, closedCh); got != 1 {
-		t.Fatalf("first closed dial = %d, want 1", got)
-	}
-
-	if err := stream.PushFrame(frame); err != nil {
-		t.Fatalf("second PushFrame returned error: %v", err)
-	}
-	if got := receiveRtzrBytes(t, audioCh); len(got) != len(frame.Data) {
-		t.Fatalf("second audio length = %d, want %d", len(got), len(frame.Data))
+	if err := stream.PushFrame(&model.AudioFrame{Data: remainder}); err != nil {
+		t.Fatal(err)
 	}
 	if err := stream.Flush(); err != nil {
-		t.Fatalf("second Flush returned error: %v", err)
+		t.Fatal(err)
 	}
-	if got := receiveRtzrString(t, textCh, "second flush"); got != "EOS" {
-		t.Fatalf("second flush = %q, want EOS", got)
+	if got := receiveRtzrBytes(t, audioCh); !bytes.Equal(got, remainder) {
+		t.Fatal("missing next turn audio")
 	}
-	if got := receiveRtzrCloseIndex(t, closedCh); got != 2 {
-		t.Fatalf("second closed dial = %d, want 2", got)
+	if got := receiveRtzrString(t, textCh, "second flush"); got != `{"type":"Finalize"}` {
+		t.Fatalf("second flush = %q", got)
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("Close returned error: %v", err)
@@ -810,17 +742,6 @@ func receiveRtzrString(t *testing.T, ch <-chan string, label string) string {
 	case <-time.After(time.Second):
 		t.Fatalf("timed out waiting for %s", label)
 		return ""
-	}
-}
-
-func receiveRtzrCloseIndex(t *testing.T, ch <-chan int) int {
-	t.Helper()
-	select {
-	case index := <-ch:
-		return index
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for websocket close")
-		return 0
 	}
 }
 
@@ -990,3 +911,195 @@ type rtzrDummyAddr string
 
 func (a rtzrDummyAddr) Network() string { return string(a) }
 func (a rtzrDummyAddr) String() string  { return string(a) }
+
+func TestRtzrManualFlushReturnsTwoFinalsOnOneConnection(t *testing.T) {
+	// Keep the server alive between turns. A reconnect would lose the
+	// delayed final for the preceding audio and restart stream timestamps.
+	var mu sync.Mutex
+	dials := 0
+	serverDone := make(chan struct{})
+	dialer := newRtzrTestWebsocketDialer(t, func(conn *websocket.Conn, r *http.Request) {
+		mu.Lock()
+		dials++
+		current := dials
+		mu.Unlock()
+		if current != 1 {
+			t.Errorf("unexpected WebSocket connection %d", current)
+			return
+		}
+		defer close(serverDone)
+		for _, word := range []string{"one", "two"} {
+			kind, pcm, err := conn.ReadMessage()
+			if err != nil || kind != websocket.BinaryMessage || string(pcm) != word+"!" {
+				t.Errorf("audio for %q = %q, type %d, err %v", word, pcm, kind, err)
+				return
+			}
+			var message map[string]string
+			if err := conn.ReadJSON(&message); err != nil || message["type"] != "Finalize" {
+				t.Errorf("control for %q = %v, err %v", word, message, err)
+				return
+			}
+			if err := conn.WriteJSON(map[string]any{
+				"start_at":     0,
+				"duration":     100,
+				"final":        true,
+				"alternatives": []map[string]string{{"text": word}},
+			}); err != nil {
+				t.Errorf("send final for %q: %v", word, err)
+				return
+			}
+		}
+		kind, payload, err := conn.ReadMessage()
+		if err != nil || kind != websocket.TextMessage || string(payload) != "EOS" {
+			t.Errorf("close = %q, type %d, err %v", payload, kind, err)
+		}
+	})
+	provider := NewSTT("client-id", WithRtzrAccessToken("access-token"), WithRtzrWSBase("ws://rtzr.test"), dialer)
+	if !provider.Capabilities().ManualFlush {
+		t.Fatal("RTZR did not advertise manual flush")
+	}
+	stream, err := provider.Stream(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	for _, word := range []string{"one", "two"} {
+		// An empty flush before either turn must not open a connection or
+		// send a second Finalize on the already connected session.
+		if sent, err := stt.RequestTurnBoundary(provider, stream); err != nil {
+			t.Fatal(err)
+		} else if sent {
+			if word == "one" {
+				t.Fatal("first empty flush requested a final")
+			}
+			for {
+				ev, err := stream.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ev.Type == stt.SpeechEventFinalTranscript {
+					if len(ev.Alternatives) != 1 || ev.Alternatives[0].Text != "" {
+						t.Fatalf("expected empty final, got %+v", ev)
+					}
+					break
+				}
+			}
+		}
+		if err := stream.PushFrame(&model.AudioFrame{Data: []byte(word + "!")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stt.FlushTurnBoundary(provider, stream); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			event, err := stream.Next()
+			if err != nil {
+				t.Fatalf("waiting for %q final: %v", word, err)
+			}
+			if event.Type == stt.SpeechEventFinalTranscript {
+				if len(event.Alternatives) == 0 || event.Alternatives[0].Text != word {
+					t.Fatalf("final = %#v, want %q", event, word)
+				}
+				break
+			}
+		}
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-serverDone:
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive EOS on close")
+	}
+}
+
+func TestRtzrFlushAfterProviderFinal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		delay   time.Duration
+		interim bool
+		wantAck bool
+	}{
+		{"silence", 499 * time.Millisecond, false, true},
+		{"speech resumed", 0, true, false},
+		{"window elapsed", 500 * time.Millisecond, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dialer := newRtzrTestWebsocketDialer(t, func(conn *websocket.Conn, _ *http.Request) {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						t.Error(err)
+						return
+					}
+					if err := conn.WriteJSON(rtzrTranscriptPayload{Final: true, Alternatives: []rtzrAlternative{{Text: "one"}}}); err != nil {
+						t.Error(err)
+						return
+					}
+					if tc.interim {
+						if err := conn.WriteJSON(rtzrTranscriptPayload{Alternatives: []rtzrAlternative{{Text: "two"}}}); err != nil {
+							t.Error(err)
+							return
+						}
+					}
+					if kind, _, err := conn.ReadMessage(); err != nil || kind != websocket.BinaryMessage {
+						t.Errorf("silence frame type %d, err %v", kind, err)
+						return
+					}
+					var control map[string]string
+					if err := conn.ReadJSON(&control); err != nil || control["type"] != "Finalize" {
+						t.Errorf("flush control %v, err %v", control, err)
+						return
+					}
+					// Provider endpointing already finalized the utterance. Send no answer.
+					_, _, _ = conn.ReadMessage()
+				})
+				p := NewSTT("client", WithRtzrAccessToken("token"), WithRtzrWSBase("ws://rtzr.test"), dialer)
+				stream, err := p.Stream(t.Context(), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Close()
+				frame := &model.AudioFrame{Data: make([]byte, 1600)}
+				if err := stream.PushFrame(frame); err != nil {
+					t.Fatal(err)
+				}
+				want := stt.SpeechEventEndOfSpeech
+				if tc.interim {
+					want = stt.SpeechEventInterimTranscript
+				}
+				for {
+					ev, err := stream.Next()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ev.Type == want {
+						break
+					}
+				}
+				time.Sleep(tc.delay)
+				if err := stream.PushFrame(frame); err != nil {
+					t.Fatal(err)
+				}
+				if sent, err := stt.RequestTurnBoundary(p, stream); err != nil || !sent {
+					t.Fatalf("flush sent=%t, err=%v", sent, err)
+				}
+				if tc.wantAck {
+					if len(stream.(*rtzrStream).events) == 0 {
+						t.Fatal("recent final did not acknowledge the flush")
+					}
+					ev, err := stream.Next()
+					if err != nil || ev.Type != stt.SpeechEventFinalTranscript || len(ev.Alternatives) != 1 || ev.Alternatives[0].Text != "" || ev.Alternatives[0].Language != defaultLanguage {
+						t.Fatalf("ack = %+v, err = %v", ev, err)
+					}
+				}
+				if sent, err := stt.RequestTurnBoundary(p, stream); err != nil || sent {
+					t.Fatalf("repeat flush sent=%t, err=%v", sent, err)
+				}
+				if got := len(stream.(*rtzrStream).events); got != 0 {
+					t.Fatalf("unexpected queued events: %d", got)
+				}
+			})
+		})
+	}
+}

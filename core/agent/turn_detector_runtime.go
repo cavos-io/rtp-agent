@@ -169,10 +169,13 @@ func (r *turnDetectorRuntime) vadEvent(a *AgentActivity, ev *vad.VADEvent, origi
 		r.request = request
 		stream := r.stream
 		go func() {
-			defer close(request.done)
 			request.result, request.err = stream.Predict(ctx)
 			if request.err == nil && (math.IsNaN(request.result.Probability) || math.IsInf(request.result.Probability, 0) || request.result.Probability < 0 || request.result.Probability > 1) {
 				request.err = errors.New("invalid turn probability")
+			}
+			close(request.done)
+			if request.err == nil && request.result.InferenceMetrics != nil {
+				a.Session.EmitMetricsCollected(request.result.InferenceMetrics)
 			}
 		}()
 	}
@@ -211,6 +214,20 @@ func (r *turnDetectorRuntime) reset(a *AgentActivity, clear bool) {
 		}
 	}
 }
+
+// A late STT final owns the previous segment. Drop only the audio before
+// the resumed onset, leaving the detector ready for the new segment.
+func (r *turnDetectorRuntime) resetBeforeResumedSpeech(a *AgentActivity) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owner == a && r.speaking && r.stream != nil {
+		if err := r.stream.Reset(r.segmentStart); err != nil {
+			a.Session.Logger().Warnw("turn detector reset failed", err)
+			r.disableLocked()
+		}
+	}
+}
+
 func (r *turnDetectorRuntime) discardBackchannel(a *AgentActivity) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -277,13 +294,15 @@ func detectorSupportsLanguage(d TurnDetector, language string) bool {
 
 // claim atomically consumes this audio generation before any newer speech or
 // other endpointing request can clear/commit it. User hooks run after the claim.
-func (r *turnDetectorRuntime) claim(a *AgentActivity, generation uint64, ctx context.Context, clear func()) bool {
+func (r *turnDetectorRuntime) claim(a *AgentActivity, generation uint64, ctx context.Context, clear func() bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ctx.Err() != nil || r.owner != a || r.generation != generation || r.speaking {
 		return false
 	}
-	clear()
+	if !clear() {
+		return false
+	}
 	r.cancelLocked()
 	boundary := r.segmentEnd
 	if boundary == 0 {
@@ -320,12 +339,12 @@ func (a *AgentActivity) applyDetectorEndpointingDefaults() {
 	}
 }
 
-func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language string, minDelay, maxDelay float64) float64 {
+func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language string, minDelay, maxDelay float64) (delay float64, negative bool) {
 	r := &a.Session.turnStream
 	generation, request, stream := r.snapshot(a)
 	if stream == nil || request == nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Float64(telemetry.AttrEOUDelay, minDelay), attribute.String(telemetry.AttrEOULanguage, language), attribute.Bool(telemetry.AttrEOUFromCache, false), attribute.Bool(telemetry.AttrEOUFallback, true))
-		return minDelay
+		return minDelay, false
 	}
 	cached := false
 	select {
@@ -335,17 +354,20 @@ func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language 
 	}
 	span := trace.SpanFromContext(ctx)
 	result, ok := a.streamingTurnPrediction(ctx)
-	delay := minDelay
+	delay = minDelay
 	// An attempted prediction that cannot establish completion gets the same
 	// conservative delay as incomplete speech. No-request fallback above stays
 	// at the minimum. This intentionally differs from Python's timeout policy.
 	if !ok || !result.IsComplete {
 		delay = maxDelay
 	}
-	threshold, _ := stream.UnlikelyThreshold(language)
+	threshold, hasThreshold := stream.UnlikelyThreshold(language)
 	attrs := []attribute.KeyValue{attribute.Float64(telemetry.AttrEOUDelay, delay), attribute.String(telemetry.AttrEOULanguage, language), attribute.Float64(telemetry.AttrEOUUnlikelyThreshold, threshold), attribute.Bool(telemetry.AttrEOUFromCache, cached), attribute.String("gen_ai.request.model", stream.Model()), attribute.String("gen_ai.provider.name", stream.Provider())}
 	if ok {
 		attrs = append(attrs, attribute.Float64(telemetry.AttrEOUProbability, result.Probability), attribute.Float64(telemetry.AttrEOUInferenceDuration, result.InferenceMs/1000))
+		if result.DetectionDelay != nil {
+			attrs = append(attrs, attribute.Float64(telemetry.AttrEOUDetectionDelay, *result.DetectionDelay))
+		}
 		r.mu.Lock()
 		emit := r.generation == generation && !request.observed
 		if emit {
@@ -359,7 +381,7 @@ func (a *AgentActivity) streamingEndpointingDelay(ctx context.Context, language 
 		attrs = append(attrs, attribute.Bool(telemetry.AttrEOUFallback, true))
 	}
 	span.SetAttributes(attrs...)
-	return delay
+	return delay, ok && hasThreshold && result.Probability < threshold
 }
 
 // A stalled audio source may generate EOS without another VAD event. It must

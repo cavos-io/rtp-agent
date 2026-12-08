@@ -1492,16 +1492,16 @@ func TestMultimodalToolExecutionSuppressesStopResponse(t *testing.T) {
 		Function: &llm.FunctionToolCall{Name: "lookup", CallID: "call_lookup", Arguments: `{}`},
 	})
 
-	if len(chatCtx.Items) != 0 {
-		t.Fatalf("chat items = %#v, want no output for StopResponse", chatCtx.Items)
+	if len(chatCtx.Items) != 2 {
+		t.Fatalf("chat items = %#v, want call and silent result for StopResponse", chatCtx.Items)
 	}
 	select {
 	case ev := <-session.FunctionToolsExecutedEvents():
 		if len(ev.FunctionCalls) != 1 || ev.FunctionCalls[0].CallID != "call_lookup" {
 			t.Fatalf("FunctionCalls = %#v, want call_lookup event", ev.FunctionCalls)
 		}
-		if len(ev.FunctionCallOutputs) != 1 || ev.FunctionCallOutputs[0] != nil {
-			t.Fatalf("FunctionCallOutputs = %#v, want nil output for StopResponse", ev.FunctionCallOutputs)
+		if len(ev.FunctionCallOutputs) != 1 || ev.FunctionCallOutputs[0] == nil || !ev.FunctionCallOutputs[0].SuppressReply {
+			t.Fatalf("FunctionCallOutputs = %#v, want silent output for StopResponse", ev.FunctionCallOutputs)
 		}
 		if ev.HasToolReply() {
 			t.Fatal("HasToolReply() = true, want false for StopResponse")

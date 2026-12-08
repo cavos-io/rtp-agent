@@ -852,12 +852,13 @@ func chatItemFromJSON(data []byte) (ChatItem, error) {
 		}, nil
 	case "function_call_output":
 		var item struct {
-			ID        string   `json:"id"`
-			CallID    *string  `json:"call_id"`
-			Name      string   `json:"name"`
-			Output    *string  `json:"output"`
-			IsError   *bool    `json:"is_error"`
-			CreatedAt *float64 `json:"created_at"`
+			ID            string   `json:"id"`
+			CallID        *string  `json:"call_id"`
+			Name          string   `json:"name"`
+			Output        *string  `json:"output"`
+			IsError       *bool    `json:"is_error"`
+			ReplyRequired *bool    `json:"reply_required"`
+			CreatedAt     *float64 `json:"created_at"`
 		}
 		if err := json.Unmarshal(data, &item); err != nil {
 			return nil, err
@@ -872,12 +873,13 @@ func chatItemFromJSON(data []byte) (ChatItem, error) {
 			return nil, fmt.Errorf("function_call_output is_error is required")
 		}
 		return &FunctionCallOutput{
-			ID:        itemIDOrDefault(item.ID),
-			CallID:    *item.CallID,
-			Name:      item.Name,
-			Output:    *item.Output,
-			IsError:   *item.IsError,
-			CreatedAt: chatItemCreatedAtOrDefault(item.CreatedAt),
+			ID:            itemIDOrDefault(item.ID),
+			CallID:        *item.CallID,
+			Name:          item.Name,
+			Output:        *item.Output,
+			IsError:       *item.IsError,
+			SuppressReply: item.ReplyRequired != nil && !*item.ReplyRequired,
+			CreatedAt:     chatItemCreatedAtOrDefault(item.CreatedAt),
 		}, nil
 	case "agent_handoff":
 		var item struct {
@@ -1108,6 +1110,9 @@ func chatItemToDict(item ChatItem, opts ChatContextDictOptions) map[string]any {
 			"call_id":  it.CallID,
 			"output":   it.Output,
 			"is_error": it.IsError,
+		}
+		if it.SuppressReply {
+			data["reply_required"] = false
 		}
 		addCreatedAt(data, it.CreatedAt, opts)
 		return data

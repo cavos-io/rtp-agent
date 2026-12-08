@@ -746,14 +746,14 @@ func TestPerformToolExecutionsReportsUnknownFunctionAsToolError(t *testing.T) {
 	}
 }
 
-func TestPerformToolExecutionsSuppressesOutputForStopResponse(t *testing.T) {
+func TestPerformToolExecutionsRecordsSilentStopResponse(t *testing.T) {
 	output := executeOneToolCall(t, &fakeGenerationTool{
 		name: "lookup",
 		err:  llm.StopResponse{},
 	})
 
-	if output.FncCallOut != nil {
-		t.Fatalf("FncCallOut = %#v, want nil for StopResponse", output.FncCallOut)
+	if output.FncCallOut == nil || !output.FncCallOut.SuppressReply {
+		t.Fatalf("FncCallOut = %#v, want silent tool output", output.FncCallOut)
 	}
 	if output.RawError == nil {
 		t.Fatal("RawError = nil, want StopResponse")

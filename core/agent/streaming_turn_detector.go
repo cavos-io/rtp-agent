@@ -9,6 +9,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/llm"
 	"github.com/cavos-io/rtp-agent/core/vad"
+	"github.com/cavos-io/rtp-agent/library/telemetry"
 )
 
 // TurnDetectorInput identifies the typed prediction contract implemented by a detector.
@@ -60,6 +61,59 @@ type TurnDetectorStream interface {
 	Provider() string
 	EndInput() error
 	Close() error
+}
+
+// TurnAudioChunk retains a frame's detector-ingress timestamp when its samples are trimmed.
+type TurnAudioChunk struct {
+	Start     time.Duration // Position on the input audio timeline.
+	CreatedAt time.Time
+	Samples   []float32
+}
+
+// SnapshotTurnAudio copies the most recent maxSamples and returns the ingress times
+// of the first and last frames contributing samples. The caller owns the buffer lock.
+func SnapshotTurnAudio(chunks []TurnAudioChunk, maxSamples int) ([]float32, time.Time, time.Time) {
+	// Walk the model's trailing window so timing and samples describe the same frames.
+	remaining := maxSamples
+	var firstFrame, lastFrame time.Time
+	startChunk, offset := len(chunks), 0
+	for startChunk > 0 && remaining > 0 {
+		startChunk--
+		chunk := chunks[startChunk]
+		if len(chunk.Samples) == 0 {
+			continue
+		}
+		if lastFrame.IsZero() {
+			lastFrame = chunk.CreatedAt
+		}
+		firstFrame = chunk.CreatedAt
+		offset = max(0, len(chunk.Samples)-remaining)
+		remaining -= len(chunk.Samples) - offset
+	}
+	samples := make([]float32, 0, maxSamples-remaining)
+	for _, chunk := range chunks[startChunk:] {
+		samples = append(samples, chunk.Samples[offset:]...)
+		offset = 0
+	}
+	return samples, firstFrame, lastFrame
+}
+
+// RecordInferenceTiming attaches one prediction's audio-to-response timings.
+// The frame times belong to the retained samples in the inference snapshot.
+func (r *AudioTurnResult) RecordInferenceTiming(stream TurnDetectorStream, firstFrame, lastFrame, received time.Time) {
+	if firstFrame.IsZero() || lastFrame.IsZero() {
+		return
+	}
+	delay := received.Sub(lastFrame).Seconds()
+	r.DetectionDelay = &delay
+	r.InferenceMetrics = &telemetry.EOTInferenceMetrics{
+		Timestamp:          received,
+		TotalDuration:      received.Sub(firstFrame).Seconds(),
+		DetectionDelay:     delay,
+		PredictionDuration: r.InferenceMs / 1000,
+		NumRequests:        new(1),
+		Metadata:           &telemetry.Metadata{ModelProvider: stream.Provider(), ModelName: stream.Model()},
+	}
 }
 
 // WrappedTextTurnDetector adapts a legacy custom text detector without changing

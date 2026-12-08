@@ -80,6 +80,12 @@ func NewMultiSpeakerAdapter(stt STT, detectPrimary bool, suppressBackground bool
 	}, nil
 }
 
+func (a *MultiSpeakerAdapter) Model() string { return Model(a.stt) }
+
+func (a *MultiSpeakerAdapter) Provider() string { return Provider(a.stt) }
+
+func (a *MultiSpeakerAdapter) Prewarm() { Prewarm(a.stt) }
+
 func (a *MultiSpeakerAdapter) Label() string {
 	return "stt.MultiSpeakerAdapter"
 }
@@ -100,7 +106,7 @@ func (a *MultiSpeakerAdapter) Stream(ctx context.Context, language string) (Reco
 
 	ctx, cancel := context.WithCancel(ctx)
 	w := &multiSpeakerAdapterWrapper{
-		adapter:   a,
+		provider:  a.stt,
 		inner:     innerStream,
 		ctx:       ctx,
 		cancel:    cancel,
@@ -119,7 +125,7 @@ func (a *MultiSpeakerAdapter) Stream(ctx context.Context, language string) (Reco
 }
 
 type multiSpeakerAdapterWrapper struct {
-	adapter     *MultiSpeakerAdapter
+	provider    STT
 	inner       RecognizeStream
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -138,10 +144,16 @@ type multiSpeakerAdapterWrapper struct {
 	startTime   float64
 }
 
+type boundaryResult struct {
+	pending bool
+	err     error
+}
+
 type multiSpeakerInput struct {
-	frame *model.AudioFrame
-	flush bool
-	end   bool
+	result chan boundaryResult
+	frame  *model.AudioFrame
+	flush  flushKind
+	end    bool
 }
 
 func (w *multiSpeakerAdapterWrapper) StartTimeOffset() float64 {
@@ -204,7 +216,28 @@ func (w *multiSpeakerAdapterWrapper) PushFrame(frame *model.AudioFrame) error {
 	return w.enqueueInput(multiSpeakerInput{frame: frame})
 }
 
+func (w *multiSpeakerAdapterWrapper) ManualFlush() bool {
+	return SupportsManualFlush(w.provider, w.inner)
+}
+
 func (w *multiSpeakerAdapterWrapper) Flush() error {
+	return w.enqueueFlush(multiSpeakerInput{flush: ordinaryFlush})
+}
+
+func (w *multiSpeakerAdapterWrapper) FlushTurnBoundary() (bool, error) {
+	result := make(chan boundaryResult, 1)
+	if err := w.enqueueFlush(multiSpeakerInput{flush: turnBoundaryFlush, result: result}); err != nil {
+		return false, err
+	}
+	select {
+	case r := <-result:
+		return r.pending, r.err
+	case <-w.ctx.Done():
+		return false, w.ctx.Err()
+	}
+}
+
+func (w *multiSpeakerAdapterWrapper) enqueueFlush(input multiSpeakerInput) error {
 	w.mu.Lock()
 	if w.inputEnded {
 		w.mu.Unlock()
@@ -216,7 +249,7 @@ func (w *multiSpeakerAdapterWrapper) Flush() error {
 	}
 	w.ensureDoneChLocked()
 	w.mu.Unlock()
-	return w.enqueueInput(multiSpeakerInput{flush: true})
+	return w.enqueueInput(input)
 }
 
 func (w *multiSpeakerAdapterWrapper) EndInput() error {
@@ -353,8 +386,13 @@ func (w *multiSpeakerAdapterWrapper) run() {
 				if !ok {
 					return
 				}
-				if input.flush {
-					if err := w.inner.Flush(); err != nil {
+				if input.flush == turnBoundaryFlush {
+					pending, err := RequestTurnBoundary(w.provider, w.inner)
+					input.result <- boundaryResult{pending, err}
+					continue
+				}
+				if input.flush != noFlush {
+					if err := input.flush.forward(w.provider, w.inner); err != nil {
 						w.sendErr(err)
 					}
 					continue

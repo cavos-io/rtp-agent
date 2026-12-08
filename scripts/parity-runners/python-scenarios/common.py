@@ -56,6 +56,11 @@ def load_reference_misc():
     sys.modules.setdefault("livekit.agents.utils", utils_mod)
     sys.modules["livekit.agents.types"] = types_mod
 
+    import logging
+    log = types.ModuleType("livekit.agents.log")
+    log.logger = logging.getLogger("livekit.agents")
+    sys.modules[log.__name__] = log
+
     spec = importlib.util.spec_from_file_location("livekit.agents.utils.misc", misc_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load reference misc.py from {misc_path}")
@@ -166,6 +171,37 @@ def load_reference_exceptions():
     return module
 
 
+class _ScenarioChan:
+    _closed = object()
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self.closed = False
+
+    def __class_getitem__(cls, item: Any) -> type:
+        return cls
+
+    def send_nowait(self, item: Any) -> None:
+        if self.closed:
+            raise RuntimeError("channel is closed")
+        self._queue.put_nowait(item)
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self._queue.put_nowait(self._closed)
+
+    def __aiter__(self) -> "_ScenarioChan":
+        return self
+
+    async def __anext__(self) -> Any:
+        item = await self._queue.get()
+        if item is self._closed:
+            self._queue.put_nowait(self._closed)
+            raise StopAsyncIteration
+        return item
+
+
 def load_reference_stt():
     path = repo_root() / "refs/agents/livekit-agents/livekit/agents/stt/stt.py"
 
@@ -243,6 +279,7 @@ def load_reference_stt():
     metrics_mod.STTMetrics = STTMetrics
     log_mod.logger = Logger()
     utils_mod.AudioBuffer = object
+    aio_mod.Chan = _ScenarioChan
     utils_mod.aio = aio_mod
     utils_mod.is_given = lambda value: value is not getattr(load_reference_types(), "NOT_GIVEN")
     audio_mod.AudioBuffer = object
@@ -410,8 +447,12 @@ def load_reference_tts():
     telemetry_mod = sys.modules.get("livekit.agents.telemetry") or types.ModuleType(
         "livekit.agents.telemetry"
     )
-    trace_types_mod = types.ModuleType("livekit.agents.telemetry.trace_types")
-    trace_types_mod.__getattr__ = lambda name: name
+    spec = importlib.util.spec_from_file_location(
+        "livekit.agents.telemetry.trace_types",
+        repo_root() / "refs/agents/livekit-agents/livekit/agents/telemetry/trace_types.py",
+    )
+    trace_types_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trace_types_mod)
     tracer_mod = types.ModuleType("livekit.agents.telemetry.tracer")
     telemetry_utils_mod = types.ModuleType("livekit.agents.telemetry.utils")
     utils_mod = sys.modules.get("livekit.agents.utils") or types.ModuleType(
@@ -443,36 +484,6 @@ def load_reference_tts():
                     listener(*args, **kwargs)
                 except Exception:
                     continue
-
-    class Chan:
-        _closed = object()
-
-        def __init__(self) -> None:
-            self._queue: asyncio.Queue[Any] = asyncio.Queue()
-            self.closed = False
-
-        def __class_getitem__(cls, item: Any) -> type:
-            return cls
-
-        def send_nowait(self, item: Any) -> None:
-            if self.closed:
-                raise RuntimeError("channel is closed")
-            self._queue.put_nowait(item)
-
-        def close(self) -> None:
-            if not self.closed:
-                self.closed = True
-                self._queue.put_nowait(self._closed)
-
-        def __aiter__(self) -> "Chan":
-            return self
-
-        async def __anext__(self) -> Any:
-            item = await self._queue.get()
-            if item is self._closed:
-                self._queue.put_nowait(self._closed)
-                raise StopAsyncIteration
-            return item
 
     class Tee:
         def __init__(self, source: Any, count: int) -> None:
@@ -571,16 +582,18 @@ def load_reference_tts():
     voice_io_mod.TimedString = TimedString
     voice_mod.io = voice_io_mod
     log_mod.logger = Logger()
+    telemetry_mod.gen_ai = types.SimpleNamespace(set_request_attributes=lambda *args, **kwargs: None)
     telemetry_mod.trace_types = trace_types_mod
     telemetry_mod.tracer = tracer_mod
     telemetry_mod.utils = telemetry_utils_mod
     tracer_mod.start_as_current_span = lambda *args, **kwargs: SpanContext()
     telemetry_utils_mod.record_exception = lambda *args, **kwargs: None
-    aio_mod.Chan = Chan
+    aio_mod.Chan = _ScenarioChan
     aio_mod.itertools = types.SimpleNamespace(tee=lambda source, count: Tee(source, count))
     utils_mod.aio = aio_mod
     utils_mod.audio = audio_mod
     utils_mod.codecs = codecs_mod
+    utils_mod.resolve_env_int = lambda key: int(os.getenv(key, "0"))
     utils_mod.log_exceptions = lambda *args, **kwargs: (lambda fn: fn)
     utils_mod.shortuuid = lambda prefix="": prefix + "reference-id"
 
@@ -874,6 +887,7 @@ def load_reference_llm_utils():
     chat_context_mod.FunctionCallOutput = FunctionCallOutput
     tool_context_mod.FunctionTool = FunctionTool
     tool_context_mod.RawFunctionTool = RawFunctionTool
+    tool_context_mod.ToolResult = type("ToolResult", (), {})
     tool_context_mod.ToolError = ToolError
     tool_context_mod.StopResponse = StopResponse
     json_repair_mod.loads = _repair_json_like
@@ -924,7 +938,7 @@ def load_reference_tool_context():
     llm_pkg.__path__ = [str(path.parent)]
     provider_format_mod = types.ModuleType("livekit.agents.llm._provider_format")
     log_mod = sys.modules.get("livekit.agents.log") or types.ModuleType("livekit.agents.log")
-    pydantic_mod = sys.modules.get("pydantic") or types.ModuleType("pydantic")
+    import pydantic as pydantic_mod
 
     class Logger:
         def warning(self, *args: Any, **kwargs: Any) -> None:
@@ -1229,6 +1243,10 @@ def load_reference_dtmf_utils():
     sys.modules["livekit.agents.llm.chat_context"] = chat_context_mod
     sys.modules["livekit.agents.types"] = types_mod
 
+    utils = types.ModuleType("livekit.agents.utils")
+    utils.is_given = lambda value: value is not types_mod.NOT_GIVEN
+    sys.modules[utils.__name__] = utils
+
     spec = importlib.util.spec_from_file_location(
         "livekit.agents.beta.workflows.utils", path
     )
@@ -1300,6 +1318,7 @@ def load_reference_end_call_tool():
 
     job_mod.get_job_context = lambda: None
     llm_mod.RealtimeModel = RealtimeModel
+    llm_mod.ToolFlag = types.SimpleNamespace(IGNORE_ON_ENTER=1, NONE=0)
     llm_mod.Toolset = Toolset
     llm_mod.function_tool = function_tool
     log_mod.logger = Logger()

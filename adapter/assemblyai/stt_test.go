@@ -1163,3 +1163,35 @@ func mustAssemblyAIStreamQuery(t *testing.T, streamURL string) url.Values {
 	}
 	return parsed.Query()
 }
+
+func TestManualFlushKeepsShortAssemblyAITail(t *testing.T) {
+	p := NewSTT("key", WithAssemblyAISTTModel("assemblyai-stt-3-7-realtime-agent"), WithAssemblyAISTTManualMode(true))
+	if err := p.validateStreamConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Capabilities().ManualFlush || !strings.Contains(buildAssemblyAIStreamURL(p), "mode=manual") {
+		t.Fatal("manual mode missing from capabilities or connection URL")
+	}
+	var packets []string
+	stream := &assemblyAISTTStream{sampleRate: 16000, manualMode: true,
+		writeBinary: func(data []byte) error { packets = append(packets, string(data)); return nil },
+		writeJSON:   func(v any) error { packets = append(packets, v.(map[string]string)["type"]); return nil },
+	}
+	frame := &model.AudioFrame{Data: make([]byte, 800), SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 400}
+	if err := stream.PushFrame(frame); err != nil {
+		t.Fatal(err)
+	}
+	if err := stt.FlushTurnBoundary(p, stream); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.PushFrame(frame); err != nil {
+		t.Fatal(err)
+	}
+	if len(packets) != 2 || packets[0] != "ForceEndpoint" || len(packets[1]) != 1600 {
+		t.Fatalf("unexpected packet sequence: %v", packets)
+	}
+	p.UpdateOptions(WithAssemblyAISTTSpeakerLabels(true))
+	if p.Capabilities().ManualFlush || p.validateStreamConfig() == nil {
+		t.Fatal("manual mode accepted speaker labels")
+	}
+}

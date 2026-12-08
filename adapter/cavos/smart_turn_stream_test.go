@@ -75,12 +75,21 @@ func TestCavosSmartTurnStreamPredictsRetainedAudio(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	firstTime := stream.(*cavosTurnStream).audio[0].CreatedAt
+	lastTime := stream.(*cavosTurnStream).audio[2].CreatedAt
 	if err := stream.DiscardAudio(step, 2*step); err != nil {
 		t.Fatal(err)
 	}
 	result, err := stream.Predict(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	m := result.InferenceMetrics
+	if firstTime.IsZero() || lastTime.IsZero() || result.DetectionDelay == nil || m == nil ||
+		m.DetectionDelay != m.Timestamp.Sub(lastTime).Seconds() || m.TotalDuration != m.Timestamp.Sub(firstTime).Seconds() ||
+		*result.DetectionDelay != m.DetectionDelay || m.PredictionDuration != .012 || *m.NumRequests != 1 ||
+		m.Metadata.ModelProvider != "cavos" || m.Metadata.ModelName != stream.Model() {
+		t.Fatalf("unexpected timing: result=%+v metrics=%+v", result, m)
 	}
 	if !result.IsComplete || result.Probability != .5 || result.InferenceMs != 12 {
 		t.Fatalf("prediction = %+v, want server completion verdict", result)
@@ -194,10 +203,10 @@ func TestCavosSmartTurnStreamBufferBoundaries(t *testing.T) {
 		}
 		frame.Data[0] = 0xff // retained samples must not alias caller memory
 	}
-	if len(s.audio) != 2 || s.audio[0].start != 500*time.Millisecond {
+	if len(s.audio) != 2 || s.audio[0].Start != 500*time.Millisecond {
 		t.Fatalf("bounded audio = %+v, want last second", s.audio)
 	}
-	if s.audio[0].samples[0] != float32(1000)/32768 {
+	if s.audio[0].Samples[0] != float32(1000)/32768 {
 		t.Fatal("retained audio changed with caller frame")
 	}
 	if err := stream.Reset(750 * time.Millisecond); err != nil {
@@ -206,7 +215,7 @@ func TestCavosSmartTurnStreamBufferBoundaries(t *testing.T) {
 	if err := stream.DiscardAudio(800*time.Millisecond, 1250*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.audio) != 2 || s.audio[0].start != 750*time.Millisecond || len(s.audio[0].samples) != 800 || s.audio[1].start != 1250*time.Millisecond || len(s.audio[1].samples) != 4000 {
+	if len(s.audio) != 2 || s.audio[0].Start != 750*time.Millisecond || len(s.audio[0].Samples) != 800 || s.audio[1].Start != 1250*time.Millisecond || len(s.audio[1].Samples) != 4000 {
 		t.Fatalf("retained audio = %+v, want [750,800) and [1250,1500) ms", s.audio)
 	}
 	if stream.SupportsLanguage("xx") || !stream.SupportsLanguage("en-US") || stream.Model() != "smart-turn-v3.2" || stream.Provider() != "cavos" || stream.PredictionTimeout() != time.Second {
@@ -219,5 +228,68 @@ func TestCavosSmartTurnRejectsNon16kSampleRate(t *testing.T) {
 	if err == nil {
 		_ = d.Close()
 		t.Fatal("8 kHz detector accepted for a 16 kHz Smart Turn v3.2 model")
+	}
+}
+
+func TestCavosSmartTurnStreamConfiguredThreshold(t *testing.T) {
+	d := newTurnTestDetector(t, func(context.Context, *spec.SmartTurnRequest) (*spec.SmartTurnResponse, error) {
+		return &spec.SmartTurnResponse{Probability: .8, IsComplete: true}, nil
+	}, WithUnlikelyThreshold(.85))
+	stream, err := d.Stream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if threshold, ok := stream.UnlikelyThreshold("id"); !ok || threshold != .85 {
+		t.Fatalf("threshold = %v, supported = %v", threshold, ok)
+	}
+	if err := stream.PushAudio(pcm16Frame([]int16{1000}, 16000, 1), 0); err != nil {
+		t.Fatal(err)
+	}
+	result, err := stream.Predict(context.Background())
+	if err != nil || result.IsComplete || float32(result.Probability) != .8 {
+		t.Fatalf("prediction = %+v, err = %v", result, err)
+	}
+}
+
+func TestCavosSmartTurnStreamTimingOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    []SmartTurnOption
+		silence time.Duration
+		timeout time.Duration
+	}{
+		{name: "defaults", silence: 200 * time.Millisecond, timeout: time.Second},
+		{name: "silence", opts: []SmartTurnOption{WithMinSilenceDuration(450 * time.Millisecond)}, silence: 450 * time.Millisecond, timeout: time.Second},
+		{name: "timeout", opts: []SmartTurnOption{WithPredictionTimeout(2500 * time.Millisecond)}, silence: 200 * time.Millisecond, timeout: 2500 * time.Millisecond},
+		{name: "both", opts: []SmartTurnOption{WithMinSilenceDuration(350 * time.Millisecond), WithPredictionTimeout(3 * time.Second)}, silence: 350 * time.Millisecond, timeout: 3 * time.Second},
+		{name: "zero", opts: []SmartTurnOption{WithMinSilenceDuration(0), WithPredictionTimeout(0)}, silence: 200 * time.Millisecond, timeout: time.Second},
+		{name: "negative", opts: []SmartTurnOption{WithMinSilenceDuration(-time.Millisecond), WithPredictionTimeout(-time.Second)}, silence: 200 * time.Millisecond, timeout: time.Second},
+		{name: "invalid_after_custom", opts: []SmartTurnOption{WithMinSilenceDuration(400 * time.Millisecond), WithPredictionTimeout(2 * time.Second), WithMinSilenceDuration(0), WithPredictionTimeout(-time.Second)}, silence: 400 * time.Millisecond, timeout: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewSmartTurn(tc.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if capabilities := d.Capabilities(); capabilities.Input != agent.TurnDetectorInputAudio || capabilities.MinSilenceDuration != tc.silence {
+				t.Fatalf("capabilities = %+v, want audio with minimum silence %v", capabilities, tc.silence)
+			}
+			// Every session stream must inherit its detector's configured budget.
+			for range 2 {
+				stream, err := d.Stream(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := stream.PredictionTimeout(); got != tc.timeout {
+					_ = stream.Close()
+					t.Fatalf("prediction timeout = %v, want %v", got, tc.timeout)
+				}
+				if err := stream.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

@@ -878,21 +878,22 @@ func TestStreamAdapterForwardsWrappedMetadata(t *testing.T) {
 
 func TestFallbackAdapterExposesReferenceMetadata(t *testing.T) {
 	adapter := NewFallbackAdapter([]STT{&fakeMetadataSTT{
+		model: "primary-model", provider: "primary-provider",
 		capabilities: STTCapabilities{Streaming: true},
 	}})
 
 	if got := adapter.Label(); got != "stt.FallbackAdapter" {
 		t.Fatalf("FallbackAdapter Label = %q, want adapter label", got)
 	}
-	if got := Model(adapter); got != "FallbackAdapter" {
-		t.Fatalf("FallbackAdapter Model = %q, want FallbackAdapter", got)
+	if got := Model(adapter); got != "primary-model" {
+		t.Fatalf("FallbackAdapter Model = %q, want primary-model", got)
 	}
-	if got := Provider(adapter); got != "livekit" {
-		t.Fatalf("FallbackAdapter Provider = %q, want livekit", got)
+	if got := Provider(adapter); got != "primary-provider" {
+		t.Fatalf("FallbackAdapter Provider = %q, want primary-provider", got)
 	}
 }
 
-func TestMultiSpeakerAdapterMetadataMatchesReferenceDefaults(t *testing.T) {
+func TestMultiSpeakerAdapterForwardsWrappedMetadata(t *testing.T) {
 	wrapped := &fakeMetadataSTT{
 		model:        "diarized-model",
 		provider:     "diarized-provider",
@@ -912,11 +913,11 @@ func TestMultiSpeakerAdapterMetadataMatchesReferenceDefaults(t *testing.T) {
 	if got := adapter.Label(); got != "stt.MultiSpeakerAdapter" {
 		t.Fatalf("MultiSpeakerAdapter Label = %q, want adapter label", got)
 	}
-	if got := Model(adapter); got != "unknown" {
-		t.Fatalf("MultiSpeakerAdapter Model = %q, want reference default unknown", got)
+	if got := Model(adapter); got != Model(wrapped) {
+		t.Fatalf("MultiSpeakerAdapter Model = %q, want wrapped metadata", got)
 	}
-	if got := Provider(adapter); got != "unknown" {
-		t.Fatalf("MultiSpeakerAdapter Provider = %q, want reference default unknown", got)
+	if got := Provider(adapter); got != Provider(wrapped) {
+		t.Fatalf("MultiSpeakerAdapter Provider = %q, want wrapped metadata", got)
 	}
 }
 
@@ -948,7 +949,7 @@ func TestFallbackAdapterPrewarmMatchesReferenceNoop(t *testing.T) {
 	}
 }
 
-func TestMultiSpeakerAdapterPrewarmMatchesReferenceNoop(t *testing.T) {
+func TestMultiSpeakerAdapterPrewarmsWrappedSTT(t *testing.T) {
 	wrapped := &fakeMetadataSTT{
 		capabilities: STTCapabilities{Streaming: true, Diarization: true},
 	}
@@ -962,8 +963,8 @@ func TestMultiSpeakerAdapterPrewarmMatchesReferenceNoop(t *testing.T) {
 
 	Prewarm(adapter)
 
-	if wrapped.prewarmed {
-		t.Fatal("MultiSpeakerAdapter Prewarm called wrapped STT, want reference no-op")
+	if !wrapped.prewarmed {
+		t.Fatal("MultiSpeakerAdapter did not prewarm wrapped STT")
 	}
 }
 
@@ -1049,4 +1050,19 @@ type closableMetadataSTT struct {
 func (f *closableMetadataSTT) Close() error {
 	f.closed = true
 	return nil
+}
+
+func TestManualFlushCapabilityJSON(t *testing.T) {
+	caps := STTCapabilities{Streaming: true, ManualFlush: true}
+	data, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded STTCapabilities
+	if err = json.Unmarshal(data, &decoded); err != nil || !decoded.ManualFlush {
+		t.Fatalf("round trip %s: %+v %v", data, decoded, err)
+	}
+	if err = json.Unmarshal([]byte(`{"streaming":true,"interim_results":false}`), &decoded); err != nil || decoded.ManualFlush {
+		t.Fatalf("legacy capability: %+v %v", decoded, err)
+	}
 }

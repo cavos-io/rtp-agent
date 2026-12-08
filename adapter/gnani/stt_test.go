@@ -333,6 +333,11 @@ func TestGnaniSTTCloseWaitsForFinalTranscriptAfterAudioFlush(t *testing.T) {
 		if err != nil {
 			return
 		}
+		var control map[string]string
+		if err := conn.ReadJSON(&control); err != nil || control["type"] != "commit" {
+			t.Errorf("commit = %v, err = %v", control, err)
+			return
+		}
 		time.Sleep(20 * time.Millisecond)
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"transcript","text":"final words","segment_id":"seg-final"}`))
 	}))
@@ -361,6 +366,9 @@ func TestGnaniSTTCloseWaitsForFinalTranscriptAfterAudioFlush(t *testing.T) {
 
 	if err := stream.PushFrame(&model.AudioFrame{Data: []byte{1, 2, 3}, SampleRate: 16000, NumChannels: 1}); err != nil {
 		t.Fatalf("PushFrame error = %v", err)
+	}
+	if err := stt.FlushTurnBoundary(NewSTT("key"), stream); err != nil {
+		t.Fatal(err)
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("Close error = %v", err)

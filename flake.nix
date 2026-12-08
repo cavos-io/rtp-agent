@@ -37,7 +37,11 @@
         formatter = pkgs.alejandra;
 
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [go_1_26 ffmpeg] ++ libraryDependencies;
+          buildInputs = with pkgs; [
+            go_1_26
+            ffmpeg
+            (python3.withPackages (ps: [ps.pydantic]))
+          ] ++ libraryDependencies;
 
           shellHook = ''
             export CGO_ENABLED=1

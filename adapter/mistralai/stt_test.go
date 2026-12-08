@@ -93,6 +93,9 @@ func TestMistralAISTTRealtimeCapabilitiesFollowReference(t *testing.T) {
 	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"))
 
 	caps := provider.Capabilities()
+	if caps.ManualFlush {
+		t.Fatal("omitted VAD must use local endpointing")
+	}
 	if !caps.Streaming || !caps.InterimResults {
 		t.Fatalf("capabilities = %+v, want streaming/interim for realtime model", caps)
 	}
@@ -496,11 +499,11 @@ func TestMistralAISTTRealtimeStreamUsesVADForEndpointing(t *testing.T) {
 		t.Fatalf("PushFrame error = %v", err)
 	}
 
-	start := nextMistralSTTEvent(t, stream)
+	start := nextMistralSTTEventWithin(t, stream, time.Second)
 	if start.Type != stt.SpeechEventStartOfSpeech {
 		t.Fatalf("first event = %s, want start_of_speech", start.Type)
 	}
-	end := nextMistralSTTEvent(t, stream)
+	end := nextMistralSTTEventWithin(t, stream, time.Second)
 	if end.Type != stt.SpeechEventEndOfSpeech {
 		t.Fatalf("second event = %s, want end_of_speech", end.Type)
 	}
@@ -512,11 +515,11 @@ func TestMistralAISTTRealtimeStreamUsesVADForEndpointing(t *testing.T) {
 	assertMistralRealtimeMessage(t, messages[1], "input_audio.flush", nil)
 }
 
-func TestMistralAISTTRealtimeStreamUsesDefaultVADForEndpointing(t *testing.T) {
+func TestMistralAISTTRealtimeStreamManualFlushWithoutVAD(t *testing.T) {
 	readGate := make(chan struct{})
 	t.Cleanup(func() { close(readGate) })
 	conn := &mistralAISTTFakeRealtimeConn{readGate: readGate}
-	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"))
+	provider := NewMistralAISTT("test-key", WithMistralAISTTModel("voxtral-realtime-latest"), WithMistralAISTTVAD(nil))
 	provider.dialRealtime = func(ctx context.Context, endpoint string, headers http.Header) (mistralAISTTRealtimeConn, error) {
 		return conn, nil
 	}
@@ -534,13 +537,14 @@ func TestMistralAISTTRealtimeStreamUsesDefaultVADForEndpointing(t *testing.T) {
 		t.Fatalf("PushFrame silence error = %v", err)
 	}
 
-	start := nextMistralSTTEventWithin(t, stream, time.Second)
-	if start.Type != stt.SpeechEventStartOfSpeech {
-		t.Fatalf("first event = %s, want start_of_speech", start.Type)
+	if !stt.SupportsManualFlush(provider, stream) {
+		t.Fatal("manual flush unavailable")
 	}
-	end := nextMistralSTTEventWithin(t, stream, time.Second)
-	if end.Type != stt.SpeechEventEndOfSpeech {
-		t.Fatalf("second event = %s, want end_of_speech", end.Type)
+	if len(conn.messages()) != 0 {
+		t.Fatal("unexpected automatic flush")
+	}
+	if err := stt.FlushTurnBoundary(provider, stream); err != nil {
+		t.Fatal(err)
 	}
 	messages := conn.messages()
 	if len(messages) != 2 {
@@ -1059,5 +1063,32 @@ func assertMistralSTTEvent(t *testing.T, event *stt.SpeechEvent, eventType stt.S
 	alt := event.Alternatives[0]
 	if alt.Text != text || alt.Language != language {
 		t.Fatalf("alternative = %+v, want text %q language %q", alt, text, language)
+	}
+}
+
+func TestMistralRealtimeDefaultVADAndExplicitOptOut(t *testing.T) {
+	for _, model := range []string{"voxtral-realtime-latest", "voxtral-mini-transcribe-realtime-3"} {
+		for _, disable := range []bool{false, true} {
+			opts := []STTOption{WithMistralAISTTModel(model)}
+			if disable {
+				opts = append(opts, WithMistralAISTTVAD(nil))
+			}
+			p := NewMistralAISTT("test-key", opts...)
+			gate := make(chan struct{})
+			p.dialRealtime = func(context.Context, string, http.Header) (mistralAISTTRealtimeConn, error) {
+				return &mistralAISTTFakeRealtimeConn{readGate: gate}, nil
+			}
+			rt, err := p.Stream(context.Background(), "")
+			if err != nil {
+				close(gate)
+				t.Fatal(err)
+			}
+			got := rt.(*mistralAISTTRealtimeStream)
+			if (got.vadStream == nil) != disable || stt.SupportsManualFlush(p, rt) != disable || p.Capabilities().ManualFlush != disable {
+				t.Errorf("model=%s disable=%v VAD=%T manual=%v", model, disable, got.vadStream, p.Capabilities().ManualFlush)
+			}
+			close(gate)
+			_ = rt.Close()
+		}
 	}
 }

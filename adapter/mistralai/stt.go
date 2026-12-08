@@ -39,6 +39,7 @@ type STT struct {
 	contextBias            []string
 	sampleRate             int
 	targetStreamingDelayMS *int
+	vadSet                 bool
 	vad                    vad.VAD
 
 	dialRealtime  func(context.Context, string, http.Header) (mistralAISTTRealtimeConn, error)
@@ -82,8 +83,11 @@ func WithMistralAISTTTargetStreamingDelay(delayMS int) STTOption {
 	}
 }
 
+// WithMistralAISTTVAD replaces the default local VAD. Pass nil to finalize
+// turns explicitly with Flush or let the voice pipeline request a boundary.
 func WithMistralAISTTVAD(v vad.VAD) STTOption {
 	return func(s *STT) {
+		s.vadSet = true
 		s.vad = v
 	}
 }
@@ -120,6 +124,7 @@ func (s *STT) Capabilities() stt.STTCapabilities {
 	realtime := mistralAISTTIsRealtime(s.model)
 	return stt.STTCapabilities{
 		Streaming:         realtime,
+		ManualFlush:       realtime && s.vad == nil && s.vadSet,
 		InterimResults:    realtime,
 		Diarization:       false,
 		AlignedTranscript: "",
@@ -167,7 +172,7 @@ func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream,
 		return nil, inference.NewAPIConnectionError(err.Error())
 	}
 	vadProvider := s.vad
-	if vadProvider == nil {
+	if vadProvider == nil && !s.vadSet {
 		vadProvider = vad.NewSimpleVADWith(vad.WithSampleRate(defaultMistralAISTTSampleRate))
 	}
 	var vadStream vad.VADStream
@@ -424,6 +429,8 @@ type mistralAISTTRealtimeStream struct {
 	cancel          context.CancelFunc
 	state           *mistralAISTTRealtimeState
 	vadStream       vad.VADStream
+	audioMu         sync.Mutex
+	audioPending    bool
 	audioBStream    *audio.AudioByteStream
 }
 
@@ -440,6 +447,8 @@ func (s *mistralAISTTRealtimeStream) PushFrame(frame *model.AudioFrame) error {
 	if s.isClosed() {
 		return io.ErrClosedPipe
 	}
+	s.audioMu.Lock()
+	defer s.audioMu.Unlock()
 	if s.audioBStream == nil {
 		s.audioBStream = newMistralAISTTRealtimeAudioByteStream()
 	}
@@ -457,17 +466,31 @@ func (s *mistralAISTTRealtimeStream) PushFrame(frame *model.AudioFrame) error {
 }
 
 func (s *mistralAISTTRealtimeStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *mistralAISTTRealtimeStream) FlushTurnBoundary() (bool, error) {
 	if s.isClosed() {
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
+	s.audioMu.Lock()
+	defer s.audioMu.Unlock()
 	if s.audioBStream != nil {
 		for _, chunk := range s.audioBStream.Flush() {
 			if err := s.writeAudioChunk(chunk.Data); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return s.writeJSON(map[string]any{"type": "input_audio.flush"})
+	if !s.audioPending {
+		return false, nil
+	}
+	if err := s.writeJSON(map[string]any{"type": "input_audio.flush"}); err != nil {
+		return false, err
+	}
+	s.audioPending = false
+	return true, nil
 }
 
 func (s *mistralAISTTRealtimeStream) writeAudioChunk(data []byte) error {
@@ -475,7 +498,11 @@ func (s *mistralAISTTRealtimeStream) writeAudioChunk(data []byte) error {
 		"type":  "input_audio.append",
 		"audio": base64.StdEncoding.EncodeToString(data),
 	}
-	return s.writeJSON(msg)
+	if err := s.writeJSON(msg); err != nil {
+		return err
+	}
+	s.audioPending = true
+	return nil
 }
 
 func (s *mistralAISTTRealtimeStream) updateTargetStreamingDelay(delayMS int) error {
@@ -780,6 +807,8 @@ func resolveMistralAISTTLanguage(s *STT, language string) string {
 	}
 	return s.language
 }
+
+func (s *mistralAISTTRealtimeStream) ManualFlush() bool { return s.vadStream == nil }
 
 func mistralAISTTIsRealtime(model string) bool {
 	return strings.Contains(model, "realtime")

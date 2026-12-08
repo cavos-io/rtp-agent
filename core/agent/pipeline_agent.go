@@ -29,6 +29,11 @@ import (
 // to VAD and STT processing. Returning nil drops the frame from both pipelines.
 type AudioInputHook func(ctx context.Context, frame *model.AudioFrame) *model.AudioFrame
 
+type pipelineAudioInput struct {
+	frame *model.AudioFrame
+	flush func()
+}
+
 type PipelineAgent struct {
 	vad     vad.VAD
 	stt     stt.STT
@@ -39,22 +44,21 @@ type PipelineAgent struct {
 
 	ttsStreamPacer *tts.SentenceStreamPacerOptions
 
-	audioInCh           chan *model.AudioFrame
-	audioInputHook      atomic.Pointer[AudioInputHook]
-	mu                  sync.Mutex
-	session             *AgentSession
-	vadStream           vad.VADStream
-	vadSpeechStarted    bool
-	vadProvisionalStart time.Time
-	sttSpeechOpen       bool
-	turnAudioOrigin     time.Duration
-	vadStallTimeout     time.Duration
-	vadStallTimer       *time.Timer
-	sttStream           stt.RecognizeStream
-	lastSTTFrame        *model.AudioFrame
-	recovery            *sttRecoveryCoordinator
-	interruptionStream  atomic.Value
-	adaptiveFailed      atomic.Bool
+	audioInCh          chan pipelineAudioInput
+	audioInputHook     atomic.Pointer[AudioInputHook]
+	mu                 sync.Mutex
+	session            *AgentSession
+	vadStream          vad.VADStream
+	vadSpeechStarted   bool
+	turnAudioOrigin    time.Duration
+	vadStallTimeout    time.Duration
+	vadStallTimer      *time.Timer
+	sttStream          stt.RecognizeStream
+	sttStreamProvider  stt.STT
+	lastSTTFrame       *model.AudioFrame
+	recovery           *sttRecoveryCoordinator
+	interruptionStream atomic.Value
+	adaptiveFailed     atomic.Bool
 
 	rootCtx context.Context
 	ctx     context.Context
@@ -101,7 +105,7 @@ func NewPipelineAgent(
 		tts:       tts,
 		chatCtx:   chatCtx,
 		chatMu:    &sync.Mutex{},
-		audioInCh: make(chan *model.AudioFrame, 100),
+		audioInCh: make(chan pipelineAudioInput, 100),
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -152,51 +156,6 @@ func (va *PipelineAgent) resetGenerationCtxLocked() {
 		parent = context.Background()
 	}
 	va.ctx, va.cancel = context.WithCancel(parent)
-}
-
-const sttSpeechStartBorrowWindow = 500 * time.Millisecond
-
-func (va *PipelineAgent) sttDecidesSpeechStart() bool {
-	va.mu.Lock()
-	session, model := va.session, va.stt
-	va.mu.Unlock()
-	return session != nil && session.Options.SpeechStartFromSTT && model != nil && model.Capabilities().VoiceActivity
-}
-
-func (va *PipelineAgent) vadSpeechUnconfirmed(activity *AgentActivity) bool {
-	if !va.sttDecidesSpeechStart() {
-		return false
-	}
-	va.mu.Lock()
-	open := va.sttSpeechOpen
-	va.mu.Unlock()
-	return !open && (activity == nil || !activity.isUserSpeaking())
-}
-
-func (va *PipelineAgent) trackSTTSpeech(ev *stt.SpeechEvent) *stt.SpeechEvent {
-	va.mu.Lock()
-	defer va.mu.Unlock()
-	if ev.Type == stt.SpeechEventEndOfSpeech {
-		va.sttSpeechOpen = false
-		return ev
-	}
-	va.sttSpeechOpen = true
-	provisional := va.vadProvisionalStart
-	va.vadProvisionalStart = time.Time{}
-	if provisional.IsZero() {
-		return ev
-	}
-	reference := time.Now()
-	if ev.SpeechStartTime != nil {
-		reference = unixSecondsToTime(*ev.SpeechStartTime)
-	}
-	if provisional.After(reference) || reference.Sub(provisional) > sttSpeechStartBorrowWindow {
-		return ev
-	}
-	clone := cloneSpeechEvent(ev)
-	start := float64(provisional.UnixNano()) / 1e9
-	clone.SpeechStartTime = &start
-	return clone
 }
 
 func (va *PipelineAgent) resetGenerationCtxUnlessPaused() {
@@ -266,6 +225,7 @@ func (va *PipelineAgent) ClearInputTranscription() error {
 	seedSTTStreamTiming(stream)
 	va.mu.Lock()
 	va.sttStream = stream
+	va.sttStreamProvider = sttObj
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
 	go va.sttLoop(stream)
@@ -397,6 +357,7 @@ func (va *PipelineAgent) run(ctx context.Context) {
 		sttStream = stream
 		va.mu.Lock()
 		va.sttStream = stream
+		va.sttStreamProvider = sttObj
 		va.mu.Unlock()
 		defer va.closeInputTranscriptionStream()
 		go va.sttLoop(sttStream)
@@ -406,7 +367,12 @@ func (va *PipelineAgent) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case frame := <-va.audioInCh:
+		case input := <-va.audioInCh:
+			if input.flush != nil {
+				input.flush()
+				continue
+			}
+			frame := input.frame
 			if hookPtr := va.audioInputHook.Load(); hookPtr != nil {
 				frame = (*hookPtr)(ctx, frame)
 			}
@@ -495,12 +461,18 @@ func (va *PipelineAgent) closeInputTranscriptionStream() {
 	stream := va.sttStream
 	sttObj := va.stt
 	va.sttStream = nil
+	va.sttStreamProvider = nil
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
 	if stream == nil {
 		return
 	}
 
+	if va.session != nil {
+		if activity := va.session.currentActivity(); activity != nil {
+			activity.discardFlushedSegments(stream)
+		}
+	}
 	if err := stream.Close(); err != nil && !isSpeechStreamShutdownError(va.session, err) {
 		va.logSTTError("failed to close STT stream", err, sttObj, "stt_stream_close")
 		label := "stt"
@@ -542,13 +514,6 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 			va.vadSpeechStarted = true
 			va.resetVADStallTimerLocked()
 			va.mu.Unlock()
-			if va.vadSpeechUnconfirmed(activity) {
-				va.mu.Lock()
-				va.vadProvisionalStart = vadSpeechStartedAt(ev)
-				va.mu.Unlock()
-				va.session.Logger().Debugw("VAD start of speech awaiting STT voice activity")
-				continue
-			}
 			va.session.Logger().Infow("User started speaking")
 			if activity != nil {
 				activity.OnStartOfSpeech(ev)
@@ -562,16 +527,10 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 			va.vadSpeechStarted = false
 			va.resetVADStallTimerLocked()
 			va.mu.Unlock()
-			if va.vadSpeechUnconfirmed(activity) {
-				va.mu.Lock()
-				va.vadProvisionalStart = time.Time{}
-				va.mu.Unlock()
-				continue
-			}
 			va.session.Logger().Infow("User stopped speaking")
 			if activity != nil {
 				activity.OnEndOfSpeech(ev)
-				if !session.isTearingDown() && (ctx == nil || ctx.Err() == nil) {
+				if activity.turnDetectionMode() != TurnDetectionModeManual && !session.isTearingDown() && (ctx == nil || ctx.Err() == nil) {
 					va.scheduleSTTRecovery(ev, activity.speechEpoch())
 				}
 			} else if va.session != nil {
@@ -585,7 +544,7 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 			va.mu.Lock()
 			va.resetVADStallTimerLocked()
 			va.mu.Unlock()
-			if activity != nil && !va.vadSpeechUnconfirmed(activity) {
+			if activity != nil {
 				activity.OnVADInferenceDone(ev)
 			}
 		}
@@ -604,9 +563,6 @@ func (va *PipelineAgent) endActiveVADSpeechOnStreamExit() {
 		return
 	}
 	if session == nil || session.isTearingDown() || (ctx != nil && ctx.Err() != nil) {
-		return
-	}
-	if va.vadSpeechUnconfirmed(session.currentActivity()) {
 		return
 	}
 	if activity := session.currentActivity(); activity != nil {
@@ -664,9 +620,6 @@ func (va *PipelineAgent) onVADStall() {
 			va.emitError(err, va.vad)
 		}
 	}
-	if va.vadSpeechUnconfirmed(session.currentActivity()) {
-		return
-	}
 	if activity := session.currentActivity(); activity != nil && !session.isTearingDown() {
 		activity.onSyntheticEndOfSpeech()
 		return
@@ -691,7 +644,8 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			return
 		}
 
-		if ev.RequestID != "" {
+		isTranscript := ev.Type == stt.SpeechEventInterimTranscript || ev.Type == stt.SpeechEventFinalTranscript || ev.Type == stt.SpeechEventPreflightTranscript
+		if ev.RequestID != "" && !isTranscript {
 			va.mu.Lock()
 			session := va.session
 			va.mu.Unlock()
@@ -719,20 +673,12 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			va.mu.Lock()
 			session := va.session
 			va.mu.Unlock()
-			sttDecides := va.sttDecidesSpeechStart()
-			if sttDecides {
-				ev = va.trackSTTSpeech(ev)
-			}
 			activity := session.currentActivity()
 			if activity != nil {
-				if !sttDecides && activity.holdSTTEventWhileAgentSpeaking(ev) {
+				if activity.holdSTTEventWhileAgentSpeaking(ev) {
 					continue
 				}
-				if sttDecides && ev.Type == stt.SpeechEventStartOfSpeech && !activity.isUserSpeaking() {
-					va.session.Logger().Infow("User started speaking", "source", "stt")
-					activity.OnSTTStartOfSpeech(ev)
-					va.resetGenerationCtxUnlessPaused()
-				} else if activity.turnDetectionMode() == TurnDetectionModeSTT {
+				if activity.turnDetectionMode() == TurnDetectionModeSTT {
 					if ev.Type == stt.SpeechEventStartOfSpeech {
 						activity.OnSTTStartOfSpeech(ev)
 					} else {
@@ -743,20 +689,33 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			}
 			continue
 		}
-		if ev.Type != stt.SpeechEventInterimTranscript && ev.Type != stt.SpeechEventPreflightTranscript && ev.Type != stt.SpeechEventFinalTranscript {
+		if !isTranscript {
 			continue
 		}
-		if len(ev.Alternatives) == 0 {
-			continue
-		}
-		va.applyAudioParticipantIDToSpeechEvent(ev)
-
-		alternative := ev.Alternatives[0]
 		va.mu.Lock()
 		session := va.session
 		ctx := va.ctx
 		va.mu.Unlock()
+		va.applyAudioParticipantIDToSpeechEvent(ev)
 		activity := session.currentActivity()
+		if activity != nil {
+			if activity.handleFlushedSegment(stream, ev) {
+				continue
+			}
+			activity.noteSTTRequestID(ev.RequestID)
+			activity.recordSTTEvent(ev)
+			if ev.Type == stt.SpeechEventFinalTranscript && (len(ev.Alternatives) == 0 || ev.Alternatives[0].Text == "") {
+				activity.userTurnMu.Lock()
+				activity.emptyFinalSeq++
+				activity.userTurnMu.Unlock()
+				activity.notifyUserTurnUpdated()
+				continue
+			}
+		}
+		if len(ev.Alternatives) == 0 {
+			continue
+		}
+		alternative := ev.Alternatives[0]
 		if activity != nil {
 			if va.recovery != nil && !va.recovery.PrimaryEvidence(activity.speechEpoch()) {
 				session.EmitUserInputTranscribed(UserInputTranscribedEvent{
@@ -770,7 +729,8 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 				continue
 			}
 			activity.OnFinalTranscript(ev)
-			if activity.turnDetectionMode() != TurnDetectionModeSTT && !activity.vadBasedTurnDetection() {
+			mode := activity.turnDetectionMode()
+			if mode != TurnDetectionModeManual && mode != TurnDetectionModeSTT && !activity.vadBasedTurnDetection() {
 				if ctx == nil {
 					ctx = context.Background()
 				}
@@ -839,6 +799,8 @@ func (va *PipelineAgent) onRecoveredSpeech(job sttRecoveryJob, event *stt.Speech
 		})
 		return
 	}
+	event = stt.AlignSpeechEventTiming(event, nil)
+	activity.recordSTTEvent(event)
 	activity.OnFinalTranscript(event)
 }
 
@@ -1250,7 +1212,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			replyCtx.Append(&fncCall)
 			replyCtx.Append(toolOut.FncCallOut)
 		}
-		return toolOut.FncCallOut != nil
+		return toolOut.FncCallOut != nil && !toolOut.FncCallOut.SuppressReply
 	}
 
 	// In Python parity, we loop for tool calls
@@ -1531,7 +1493,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 		if executedTools {
 			if ev, err := NewFunctionToolsExecutedEvent(functionCalls, functionCallOutputs); err == nil {
 				for _, out := range functionCallOutputs {
-					if out != nil {
+					if out != nil && !out.SuppressReply {
 						ev.ReplyRequired = true
 						break
 					}
@@ -1593,7 +1555,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 				if executedTools {
 					if ev, err := NewFunctionToolsExecutedEvent(functionCalls, functionCallOutputs); err == nil {
 						for _, out := range functionCallOutputs {
-							if out != nil {
+							if out != nil && !out.SuppressReply {
 								ev.ReplyRequired = true
 								break
 							}
@@ -2803,9 +2765,70 @@ func formatPythonStringRepr(value string) string {
 	return quote + escaped.String() + quote
 }
 
+// manualFlushStream snapshots the stream that owns the turn's audio.
+func (va *PipelineAgent) manualFlushStream() stt.RecognizeStream {
+	if va == nil {
+		return nil
+	}
+	va.mu.Lock()
+	provider, stream := va.sttStreamProvider, va.sttStream
+	va.mu.Unlock()
+	if stt.SupportsManualFlush(provider, stream) {
+		return stream
+	}
+	return nil
+}
+
+// Route control through the audio queue so a flush cannot overtake audio
+// accepted before it, including the frame that caused VAD end-of-speech.
+func (va *PipelineAgent) flushSTT(ctx context.Context, stream stt.RecognizeStream, claim func() bool, noFinalExpected func()) bool {
+	va.mu.Lock()
+	var stopped <-chan struct{}
+	if va.rootCtx != nil {
+		stopped = va.rootCtx.Done()
+	}
+	va.mu.Unlock()
+	delivered := make(chan bool, 1)
+	input := pipelineAudioInput{flush: func() {
+		va.mu.Lock()
+		provider, active := va.sttStreamProvider, va.sttStream
+		va.mu.Unlock()
+		if ctx.Err() != nil || active != stream || !stt.SupportsManualFlush(provider, stream) || !claim() {
+			delivered <- false
+			return
+		}
+		// The endpointing deadline does not wait for a provider acknowledgement.
+		delivered <- true
+		sent, err := stt.RequestTurnBoundary(provider, stream)
+		if !sent || err != nil {
+			if noFinalExpected != nil {
+				noFinalExpected()
+			}
+			if err != nil && !isSpeechStreamShutdownError(va.session, err) {
+				va.session.Logger().Warnw("failed to flush STT at turn boundary", err)
+			}
+		}
+	}}
+	select {
+	case va.audioInCh <- input:
+	case <-stopped:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case ok := <-delivered:
+		return ok
+	case <-stopped:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (va *PipelineAgent) OnAudioFrame(ctx context.Context, frame *model.AudioFrame) {
 	select {
-	case va.audioInCh <- frame:
+	case va.audioInCh <- pipelineAudioInput{frame: frame}:
 	default:
 	}
 }
@@ -2823,9 +2846,15 @@ func (va *PipelineAgent) retireSTTStream(stream stt.RecognizeStream) bool {
 	}
 
 	va.sttStream = nil
+	va.sttStreamProvider = nil
 	va.lastSTTFrame = nil
 	va.mu.Unlock()
 
+	if va.session != nil {
+		if activity := va.session.currentActivity(); activity != nil {
+			activity.discardFlushedSegments(stream)
+		}
+	}
 	_ = stream.Close()
 
 	return true

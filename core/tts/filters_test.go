@@ -86,6 +86,18 @@ func TestApplyTextTransformsPreservesEndCallToolMarkers(t *testing.T) {
 	}
 }
 
+func TestApplyTextTransformsWithTransforms(t *testing.T) {
+	input := "**hello** (end_call) 🌍"
+	got, err := ApplyTextTransformsWithTransforms(input, []string{"filter_markdown"})
+	if err != nil || got != "hello (end_call) 🌍" {
+		t.Fatalf("markdown-only transform = %q, %v", got, err)
+	}
+	got, err = ApplyTextTransformsWithTransforms(input, []string{"filter_markdown", "unknown"})
+	if err == nil || got != "" {
+		t.Fatalf("invalid transform list returned %q, %v, want empty output and an error", got, err)
+	}
+}
+
 func TestTextTransformBufferYieldsBeforeTrailingSplitToken(t *testing.T) {
 	buffer := NewTextTransformBuffer()
 

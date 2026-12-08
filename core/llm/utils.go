@@ -121,6 +121,52 @@ func isSupportedImageMIMEType(mimeType string) bool {
 	}
 }
 
+// ThinkingTokenFilter retains partial delimiters between streaming deltas.
+type ThinkingTokenFilter struct {
+	hidden  bool
+	pending string
+}
+
+func (f *ThinkingTokenFilter) Thinking() bool { return f.hidden }
+
+func (f *ThinkingTokenFilter) Filter(content string, final bool) (string, bool) {
+	remaining := f.pending + content
+	f.pending = ""
+	var visible strings.Builder
+	for remaining != "" {
+		marker := thinkTagStart
+		if f.hidden {
+			marker = thinkTagEnd
+		}
+		before, after, found := strings.Cut(remaining, marker)
+		if found {
+			if !f.hidden {
+				visible.WriteString(before)
+			}
+			f.hidden = !f.hidden
+			remaining = after
+			continue
+		}
+		if !final {
+			for n := min(len(remaining), len(marker)-1); n > 0; n-- {
+				if strings.HasSuffix(remaining, marker[:n]) {
+					f.pending = marker[:n]
+					remaining = remaining[:len(remaining)-n]
+					break
+				}
+			}
+		}
+		if !f.hidden {
+			visible.WriteString(remaining)
+		}
+		break
+	}
+	if final {
+		f.hidden = false
+	}
+	return visible.String(), visible.Len() > 0 || content == ""
+}
+
 func StripThinkingTokens(content string, thinking *bool) (string, bool) {
 	if thinking == nil {
 		return content, true
@@ -1391,9 +1437,10 @@ func MakeFunctionCallOutput(fncCall FunctionCall, output any, exception error) F
 	var stopResponse StopResponse
 	if errors.As(exception, &stopResponse) {
 		return FunctionCallResult{
-			FncCall:   fncCall,
-			RawOutput: output,
-			RawError:  exception,
+			FncCallOut: &FunctionCallOutput{CallID: fncCall.CallID, Name: fncCall.Name, SuppressReply: true, CreatedAt: time.Now()},
+			FncCall:    fncCall,
+			RawOutput:  output,
+			RawError:   exception,
 		}
 	}
 
@@ -1414,8 +1461,9 @@ func MakeFunctionCallOutput(fncCall FunctionCall, output any, exception error) F
 
 	if !isValidFunctionOutput(output) {
 		return FunctionCallResult{
-			FncCall:   fncCall,
-			RawOutput: output,
+			FncCallOut: &FunctionCallOutput{CallID: fncCall.CallID, Name: fncCall.Name, Output: "the tool returned an invalid output", IsError: true, CreatedAt: time.Now()},
+			FncCall:    fncCall,
+			RawOutput:  output,
 		}
 	}
 
@@ -1634,9 +1682,6 @@ func isValidFunctionOutput(value any) bool {
 }
 
 func functionOutputString(value any) string {
-	if isFalsyFunctionOutput(value) {
-		return ""
-	}
 	if text, ok := value.(string); ok {
 		return text
 	}
@@ -1792,54 +1837,6 @@ func functionOutputComplexFloatRepr(value float64, bitSize int) string {
 		return "-0"
 	default:
 		return strconv.FormatFloat(value, 'g', -1, bitSize)
-	}
-}
-
-func isFalsyFunctionOutput(value any) bool {
-	if value == nil {
-		return true
-	}
-	switch v := value.(type) {
-	case string:
-		return v == ""
-	case bool:
-		return !v
-	case int:
-		return v == 0
-	case int8:
-		return v == 0
-	case int16:
-		return v == 0
-	case int32:
-		return v == 0
-	case int64:
-		return v == 0
-	case uint:
-		return v == 0
-	case uint8:
-		return v == 0
-	case uint16:
-		return v == 0
-	case uint32:
-		return v == 0
-	case uint64:
-		return v == 0
-	case float32:
-		return v == 0
-	case float64:
-		return v == 0
-	case complex64:
-		return v == 0
-	case complex128:
-		return v == 0
-	}
-
-	v := reflect.ValueOf(value)
-	switch v.Kind() {
-	case reflect.Array, reflect.Slice, reflect.Map:
-		return v.Len() == 0
-	default:
-		return false
 	}
 }
 

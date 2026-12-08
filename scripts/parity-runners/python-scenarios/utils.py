@@ -403,6 +403,12 @@ def bounded_dict_evict_oldest(input_data: Any) -> dict[str, Any]:
     }
 
 
+def update_or_create(dictionary, key, factory, **fields):
+    if dictionary.get(key) is None:
+        dictionary[key] = factory()
+    return dictionary.update_value(key, **fields)
+
+
 def bounded_dict_factory_once(input_data: Any) -> dict[str, Any]:
     runner = load_python_utils_runner()
     bounded_dict = runner.load_reference_bounded_dict()
@@ -419,8 +425,8 @@ def bounded_dict_factory_once(input_data: Any) -> dict[str, Any]:
         factory_calls += 1
         return _BoundedDictValue(name="unexpected")
 
-    first = dictionary.set_or_update("key", first_factory, count=1).to_dict()
-    second = dictionary.set_or_update("key", second_factory, count=2).to_dict()
+    first = update_or_create(dictionary, "key", first_factory, count=1).to_dict()
+    second = update_or_create(dictionary, "key", second_factory, count=2).to_dict()
     return {
         "contract": "bounded-dict-factory-once",
         "events": [
@@ -463,7 +469,7 @@ def bounded_dict_nil_missing(input_data: Any) -> dict[str, Any]:
         factory_calls += 1
         return _BoundedDictValue(name="fresh")
 
-    got = dictionary.set_or_update("key", factory, count=1)
+    got = update_or_create(dictionary, "key", factory, count=1)
     stored = dictionary.get("key", None)
     return {
         "contract": "bounded-dict-nil-missing",

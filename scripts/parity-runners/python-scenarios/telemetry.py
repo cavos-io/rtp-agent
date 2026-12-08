@@ -93,6 +93,23 @@ def telemetry_usage(input_data: Any) -> dict[str, Any]:
                 "audio_duration": "1.5",
             },
         ]
+        # Load only the reference metrics package's dependencies, so this scenario
+        # does not initialize inference providers or the LiveKit worker.
+        package = types.ModuleType("reference_metrics")
+        package.__path__ = [str(repo_root() / "refs/agents/livekit-agents/livekit/agents/metrics")]
+        sys.modules[package.__name__] = package
+        from reference_metrics.base import EOTInferenceMetrics, Metadata
+        from reference_metrics.usage import ModelUsageCollector
+
+        collector = ModelUsageCollector()
+        for request in input_data.get("eot_requests", []):
+            options = {"num_requests": request["num_requests"]} if "num_requests" in request else {}
+            collector.collect(EOTInferenceMetrics(
+                timestamp=1, total_duration=0.5, detection_delay=0.25, prediction_duration=0.125,
+                metadata=Metadata(model_provider=request["provider"], model_name=request["model"]),
+                **options,
+            ))
+        events.extend({"name": "model_usage", **usage.model_dump()} for usage in collector.flatten())
         return result(sorted(events, key=lambda event: f"{event['type']}/{event['provider']}/{event['model']}"))
 
     raise ValueError(f"unknown telemetry mode {mode}")

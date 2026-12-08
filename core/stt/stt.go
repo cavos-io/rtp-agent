@@ -222,13 +222,13 @@ func (e *SpeechEvent) UnmarshalJSON(data []byte) error {
 }
 
 type STTCapabilities struct {
-	Streaming           bool   `json:"streaming"`
-	InterimResults      bool   `json:"interim_results"`
-	Diarization         bool   `json:"diarization"`
-	AlignedTranscript   string `json:"aligned_transcript"`
-	OfflineRecognize    bool   `json:"offline_recognize"`
-	ProviderEndpointing bool   `json:"-"`
-	VoiceActivity       bool   `json:"-"`
+	// ManualFlush enables framework turn-boundary flushing. Buffering nodes may opt out.
+	ManualFlush       bool   `json:"manual_flush"`
+	Streaming         bool   `json:"streaming"`
+	InterimResults    bool   `json:"interim_results"`
+	Diarization       bool   `json:"diarization"`
+	AlignedTranscript string `json:"aligned_transcript"`
+	OfflineRecognize  bool   `json:"offline_recognize"`
 }
 
 func (c STTCapabilities) MarshalJSON() ([]byte, error) {
@@ -237,6 +237,7 @@ func (c STTCapabilities) MarshalJSON() ([]byte, error) {
 		alignedTranscript = c.AlignedTranscript
 	}
 	type sttCapabilitiesPayload struct {
+		ManualFlush       bool `json:"manual_flush"`
 		Streaming         bool `json:"streaming"`
 		InterimResults    bool `json:"interim_results"`
 		Diarization       bool `json:"diarization"`
@@ -244,6 +245,7 @@ func (c STTCapabilities) MarshalJSON() ([]byte, error) {
 		OfflineRecognize  bool `json:"offline_recognize"`
 	}
 	return json.Marshal(sttCapabilitiesPayload{
+		ManualFlush:       c.ManualFlush,
 		Streaming:         c.Streaming,
 		InterimResults:    c.InterimResults,
 		Diarization:       c.Diarization,
@@ -254,6 +256,7 @@ func (c STTCapabilities) MarshalJSON() ([]byte, error) {
 
 func (c *STTCapabilities) UnmarshalJSON(data []byte) error {
 	type sttCapabilitiesPayload struct {
+		ManualFlush       bool            `json:"manual_flush"`
 		Streaming         *bool           `json:"streaming"`
 		InterimResults    *bool           `json:"interim_results"`
 		Diarization       bool            `json:"diarization"`
@@ -275,6 +278,7 @@ func (c *STTCapabilities) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	c.ManualFlush = payload.ManualFlush
 	c.Streaming = *payload.Streaming
 	c.InterimResults = *payload.InterimResults
 	c.Diarization = payload.Diarization
@@ -465,6 +469,52 @@ type SearchStream interface {
 	PushFrame(frame *model.AudioFrame) error
 	Close() error
 	Next() (*SpeechEvent, error)
+}
+
+// SupportsManualFlush asks the active stream first. Some providers bind their
+// endpointing mode when opening the connection.
+func SupportsManualFlush(provider STT, stream RecognizeStream) bool {
+	if stream == nil {
+		return false
+	}
+	if override, ok := stream.(interface{ ManualFlush() bool }); ok {
+		return override.ManualFlush()
+	}
+	return provider != nil && provider.Capabilities().ManualFlush
+}
+
+// FlushTurnBoundary requests segment finalization only on a supporting stream.
+func FlushTurnBoundary(provider STT, stream RecognizeStream) error {
+	_, err := RequestTurnBoundary(provider, stream)
+	return err
+}
+
+// RequestTurnBoundary reports whether the stream may still deliver a final.
+// Streams which buffer audio can explicitly report an empty flush.
+func RequestTurnBoundary(provider STT, stream RecognizeStream) (bool, error) {
+	if !SupportsManualFlush(provider, stream) {
+		return false, nil
+	}
+	if forwarder, ok := stream.(interface{ FlushTurnBoundary() (bool, error) }); ok {
+		return forwarder.FlushTurnBoundary()
+	}
+	err := stream.Flush()
+	return err == nil, err
+}
+
+type flushKind uint8
+
+const (
+	noFlush flushKind = iota
+	ordinaryFlush
+	turnBoundaryFlush
+)
+
+func (kind flushKind) forward(provider STT, stream RecognizeStream) error {
+	if kind == turnBoundaryFlush {
+		return FlushTurnBoundary(provider, stream)
+	}
+	return stream.Flush()
 }
 
 type RecognizeStream interface {

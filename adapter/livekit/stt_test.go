@@ -2,6 +2,7 @@ package livekit
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -1265,4 +1266,33 @@ func (f *fakeInferenceWebsocketConn) Close() error {
 		f.readBlock = nil
 	}
 	return nil
+}
+
+func TestInferenceManualFlushPadsAudioBeforeFinalize(t *testing.T) {
+	conn := &fakeInferenceWebsocketConn{readCh: make(chan []byte)}
+	p := NewSTT("assemblyai/streaming", "key", "secret", WithSTTExternalEndpointing(true))
+	p.dialWebsocket = func(context.Context, string, http.Header) (inferenceWebsocketConn, error) { return conn, nil }
+	stream, err := p.Stream(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close(conn.readCh)
+	defer stream.Close()
+	p.UpdateOptions(WithSTTExternalEndpointing(false))
+	if p.Capabilities().ManualFlush || !stt.SupportsManualFlush(p, stream) {
+		t.Fatal("expected manual flush only on the existing stream")
+	}
+	if err := stream.PushFrame(&model.AudioFrame{Data: []byte{1, 2}, SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stt.FlushTurnBoundary(p, stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.writes) != 3 || conn.writes[1]["type"] != "input_audio" || conn.writes[2]["type"] != "session.finalize" {
+		t.Fatalf("writes = %v", conn.writes)
+	}
+	pcm, err := base64.StdEncoding.DecodeString(conn.writes[1]["audio"].(string))
+	if err != nil || len(pcm) != 1600 || pcm[0] != 1 || pcm[1] != 2 {
+		t.Fatalf("padded PCM length = %d, err = %v", len(pcm), err)
+	}
 }

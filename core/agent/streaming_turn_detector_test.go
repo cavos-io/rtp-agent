@@ -45,6 +45,7 @@ type streamTurnCall struct {
 	fail  chan error
 }
 type fakeTurnStream struct {
+	timeout      time.Duration
 	pushErr      error
 	mu           sync.Mutex
 	frames       []byte
@@ -103,11 +104,16 @@ func (s *fakeTurnStream) DiscardAudio(start, end time.Duration) error {
 }
 func (*fakeTurnStream) SupportsLanguage(l string) bool           { return l != "unsupported" }
 func (*fakeTurnStream) UnlikelyThreshold(string) (float64, bool) { return .5, true }
-func (*fakeTurnStream) PredictionTimeout() time.Duration         { return 20 * time.Millisecond }
-func (*fakeTurnStream) Model() string                            { return "fake" }
-func (*fakeTurnStream) Provider() string                         { return "test" }
-func (s *fakeTurnStream) EndInput() error                        { s.mu.Lock(); defer s.mu.Unlock(); s.ends++; return nil }
-func (s *fakeTurnStream) Close() error                           { s.mu.Lock(); defer s.mu.Unlock(); s.closes++; return nil }
+func (s *fakeTurnStream) PredictionTimeout() time.Duration {
+	if s.timeout > 0 {
+		return s.timeout
+	}
+	return 20 * time.Millisecond
+}
+func (*fakeTurnStream) Model() string     { return "fake" }
+func (*fakeTurnStream) Provider() string  { return "test" }
+func (s *fakeTurnStream) EndInput() error { s.mu.Lock(); defer s.mu.Unlock(); s.ends++; return nil }
+func (s *fakeTurnStream) Close() error    { s.mu.Lock(); defer s.mu.Unlock(); s.closes++; return nil }
 
 type fakeStreamDetector struct{ streams []*fakeTurnStream }
 
@@ -167,20 +173,23 @@ func TestStreamingTurnPauseResumeAndLateResult(t *testing.T) {
 		t.Fatal("old generation remains current")
 	}
 	second.reply <- AudioTurnResult{Probability: .1}
-	if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+	if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 		t.Fatalf("delay %v", got)
 	}
 }
 func TestStreamingTurnPredictionOutcomes(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		result  AudioTurnResult
-		err     error
-		timeout bool
-		want    float64
+		negative bool
+		name     string
+		result   AudioTurnResult
+		err      error
+		timeout  bool
+		want     float64
 	}{
 		{name: "complete", result: AudioTurnResult{Probability: .9, IsComplete: true}, want: .3},
-		{name: "incomplete", result: AudioTurnResult{Probability: .1}, want: 2.5},
+		{name: "incomplete", result: AudioTurnResult{Probability: .1}, want: 2.5, negative: true},
+		{name: "server incomplete above threshold", result: AudioTurnResult{Probability: .6}, want: 2.5},
+		{name: "at threshold", result: AudioTurnResult{Probability: .5, IsComplete: true}, want: .3},
 		{name: "error", err: errors.New("inference failed"), want: 2.5},
 		{name: "timeout", timeout: true, want: 2.5},
 		{name: "invalid", result: AudioTurnResult{Probability: math.NaN(), IsComplete: true}, want: 2.5},
@@ -198,8 +207,8 @@ func TestStreamingTurnPredictionOutcomes(t *testing.T) {
 			} else if !tc.timeout {
 				call.reply <- tc.result
 			}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != tc.want {
-				t.Fatalf("delay %v want %v", got, tc.want)
+			if got, negative := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != tc.want || negative != tc.negative {
+				t.Fatalf("delay %v, negative %v; want %v, %v", got, negative, tc.want, tc.negative)
 			}
 			if tc.timeout {
 				select {
@@ -234,7 +243,7 @@ func TestStreamingTurnTimeoutRetainsFallback(t *testing.T) {
 					t.Fatal("timeout did not cancel inference")
 				}
 				before := time.Now()
-				if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+				if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 					t.Fatalf("retained timeout delay %v, want 2.5", got)
 				}
 				if !time.Now().Equal(before) {
@@ -257,7 +266,7 @@ func TestStreamingTurnTimeoutRetainsFallback(t *testing.T) {
 				default:
 				}
 				for range 2 {
-					if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
+					if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != 2.5 {
 						t.Fatalf("repeated endpointing delay %v, want 2.5", got)
 					}
 				}
@@ -286,7 +295,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 				a.ClearUserTurn()
 			case "commit":
 				generation, _, _ := a.Session.turnStream.snapshot(a)
-				if !a.Session.turnStream.claim(a, generation, context.Background(), func() {}) {
+				if !a.Session.turnStream.claim(a, generation, context.Background(), func() bool { return true }) {
 					t.Fatal("timeout prevented commit")
 				}
 			case "backchannel":
@@ -306,7 +315,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 				a.Session.turnStream.activate(a)
 				stream = d.streams[1]
 			}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
+			if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
 				t.Fatalf("no-request delay after %s = %v, want .3", action, got)
 			}
 			turnVAD(a, vad.VADEventStartOfSpeech, 2, .1, 0)
@@ -315,7 +324,7 @@ func TestStreamingTurnTimeoutResetBoundaries(t *testing.T) {
 			old.reply <- AudioTurnResult{Probability: .1}
 			<-oldRequest.done
 			nextTurnCall(t, stream).reply <- AudioTurnResult{Probability: .9, IsComplete: true}
-			if got := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
+			if got, _ := a.streamingEndpointingDelay(context.Background(), "en", .3, 2.5); got != .3 {
 				t.Fatalf("next complete prediction delay %v, want .3", got)
 			}
 		})
@@ -443,7 +452,7 @@ func TestStreamingTurnResetDiscardAndHandoff(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("old request still live")
 	}
-	if a.Session.turnStream.claim(a, generation, context.Background(), func() { t.Fatal("stale clear") }) {
+	if a.Session.turnStream.claim(a, generation, context.Background(), func() bool { t.Fatal("stale clear"); return true }) {
 		t.Fatal("stale claim")
 	}
 	other := &fakeStreamDetector{}
@@ -465,16 +474,16 @@ func TestStreamingTurnCommitRejectsNewSpeech(t *testing.T) {
 	turnVAD(a, vad.VADEventEndOfSpeech, 1.3, .1, .2)
 	old, _, _ := a.Session.turnStream.snapshot(a)
 	turnVAD(a, vad.VADEventStartOfSpeech, 1.4, .1, 0)
-	if a.Session.turnStream.claim(a, old, context.Background(), func() { t.Fatal("cleared newer turn") }) {
+	if a.Session.turnStream.claim(a, old, context.Background(), func() bool { t.Fatal("cleared newer turn"); return true }) {
 		t.Fatal("stale commit")
 	}
 	turnVAD(a, vad.VADEventEndOfSpeech, 1.8, .1, .3)
 	current, _, _ := a.Session.turnStream.snapshot(a)
 	cleared := false
-	if !a.Session.turnStream.claim(a, current, context.Background(), func() { cleared = true }) || !cleared {
+	if !a.Session.turnStream.claim(a, current, context.Background(), func() bool { cleared = true; return true }) || !cleared {
 		t.Fatal("current turn not committed")
 	}
-	if a.Session.turnStream.claim(a, current, context.Background(), func() { t.Fatal("double commit") }) {
+	if a.Session.turnStream.claim(a, current, context.Background(), func() bool { t.Fatal("double commit"); return true }) {
 		t.Fatal("double claim")
 	}
 }
@@ -715,7 +724,7 @@ func TestStreamingTurnModeChangeAndSyntheticEOS(t *testing.T) {
 	}
 	a.Session.turnStream.syntheticEnd(a)
 	generation, _, _ := a.Session.turnStream.snapshot(a)
-	if !a.Session.turnStream.claim(a, generation, context.Background(), func() {}) {
+	if !a.Session.turnStream.claim(a, generation, context.Background(), func() bool { return true }) {
 		t.Fatal("synthetic EOS prevented fallback commit")
 	}
 }

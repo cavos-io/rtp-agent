@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -15,7 +16,7 @@ def reference_dir() -> Path:
         "refs/agents/livekit-plugins/livekit-plugins-slng/livekit/plugins/slng"
     )
     direct = root / relative
-    if direct.is_dir():
+    if (root / "refs/agents/.git").exists():
         return direct
 
     dot_git = root / ".git"
@@ -28,7 +29,7 @@ def reference_dir() -> Path:
             for parent in (git_dir, *git_dir.parents):
                 if parent.name == ".git":
                     linked = parent.parent / relative
-                    if linked.is_dir():
+                    if (parent.parent / "refs/agents/.git").exists():
                         return linked
     raise FileNotFoundError(f"vendored SLNG reference not found under {root}")
 
@@ -43,12 +44,24 @@ def load_reference_modules() -> tuple[Any, Any]:
     loaded = {}
     for name in ("gateway_adapter", "connection"):
         path = directory / f"{name}.py"
-        spec = importlib.util.spec_from_file_location(f"{package_name}.{name}", path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load SLNG reference module from {path}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location(f"{package_name}.{name}", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"cannot load reference module from {path}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+        else:
+            # Upstream removed this plugin in #8572. Preserve the last shipped
+            # bridge contract using the reference checkout's own history.
+            revision = "d018933743baed05b4498beb4be9172be3bbddd9"
+            ref = f"{revision}:livekit-plugins/livekit-plugins-slng/livekit/plugins/slng/{name}.py"
+            repo = directory.parents[4]
+            source = subprocess.check_output(["git", "-C", str(repo), "show", ref])
+            module = types.ModuleType(f"{package_name}.{name}")
+            module.__package__ = package_name
+            sys.modules[module.__name__] = module
+            exec(compile(source, ref, "exec"), module.__dict__)
         loaded[name] = module
     return loaded["connection"], loaded["gateway_adapter"]
 

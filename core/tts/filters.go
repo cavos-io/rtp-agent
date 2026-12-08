@@ -40,6 +40,7 @@ var (
 	// Emoji block ranges
 	emojiPattern = regexp.MustCompile(`[\x{1F000}-\x{1FBFF}]|[\x{2600}-\x{26FF}]|[\x{2700}-\x{27BF}]|[\x{2B00}-\x{2BFF}]|[\x{FE00}-\x{FE0F}]|\x{200D}|\x{20E3}`)
 
+	pendingUnderscorePattern    = regexp.MustCompile(`(^|[^\p{L}\p{N}_])_{1,3}[^\s_]`)
 	completeLinksPattern        = regexp.MustCompile(`\[[^\]]*\]\([^)]*\)`)
 	completeImagesPattern       = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 	inlineSplitTokens           = " ,.?!;，。？！；"
@@ -505,15 +506,10 @@ func hasIncompleteMarkdownPattern(buffer string) bool {
 		return true
 	}
 
-	doubleUnderscores := strings.Count(buffer, "__")
-	if doubleUnderscores%2 == 1 {
+	underscores := italicUnderPattern.ReplaceAllString(boldUnderPattern.ReplaceAllString(buffer, "$1$2$3"), "$1$2$3")
+	if pendingUnderscorePattern.MatchString(underscores) || strings.HasSuffix(buffer, "_") {
 		return true
 	}
-	singleUnderscores := strings.Count(buffer, "_") - doubleUnderscores*2
-	if singleUnderscores%2 == 1 {
-		return true
-	}
-
 	if strings.Count(buffer, "`")%2 == 1 {
 		return true
 	}

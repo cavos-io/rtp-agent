@@ -985,6 +985,9 @@ func (s *realtimeSession) sendToolResult(output *llm.FunctionCallOutput, force b
 		"agentReaction": "speaks",
 		"responseType":  "tool-response",
 	}
+	if output.SuppressReply {
+		event["agentReaction"] = "listens"
+	}
 	if output.IsError {
 		event["errorType"] = "implementation-error"
 		event["errorMessage"] = output.Output

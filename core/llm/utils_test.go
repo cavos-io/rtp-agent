@@ -80,6 +80,24 @@ func TestStripThinkingTokensTracksHiddenChunks(t *testing.T) {
 	}
 }
 
+func TestThinkingTokenFilterSplitDelimiters(t *testing.T) {
+	var filter ThinkingTokenFilter
+	for _, chunk := range []struct {
+		text, want     string
+		visible, final bool
+	}{
+		{"before<thi", "before", true, false},
+		{"nk>private</thi", "", false, false},
+		{"nk>middle<think>private</think>end<", "middleend", true, false},
+		{"", "<", true, true},
+	} {
+		got, visible := filter.Filter(chunk.text, chunk.final)
+		if got != chunk.want || visible != chunk.visible {
+			t.Fatalf("Filter(%q) = %q, %t, want %q, %t", chunk.text, got, visible, chunk.want, chunk.visible)
+		}
+	}
+}
+
 func TestSerializeImageRejectsUnsupportedMIMETypeWithReferenceError(t *testing.T) {
 	_, err := SerializeImage(&ImageContent{
 		Image: "data:image/bmp;base64,AA==",
@@ -691,8 +709,8 @@ func TestMakeFunctionCallOutputSuppressesStopResponse(t *testing.T) {
 
 	result := MakeFunctionCallOutput(call, nil, StopResponse{})
 
-	if result.FncCallOut != nil {
-		t.Fatalf("FncCallOut = %#v, want nil for StopResponse", result.FncCallOut)
+	if result.FncCallOut == nil || !result.FncCallOut.SuppressReply || result.FncCallOut.Output != "" || result.FncCallOut.IsError {
+		t.Fatalf("FncCallOut = %#v, want empty silent success", result.FncCallOut)
 	}
 	if result.RawError == nil {
 		t.Fatal("RawError = nil, want StopResponse")
@@ -788,16 +806,17 @@ func floatTestEqual(got, want float64) bool {
 	return got == want
 }
 
-func TestMakeFunctionCallOutputUsesEmptyStringForFalsyOutputs(t *testing.T) {
+func TestMakeFunctionCallOutputPreservesFalsyOutputs(t *testing.T) {
 	call := FunctionCall{CallID: "call_lookup", Name: "lookup", Arguments: "{}"}
 
 	tests := []struct {
 		name   string
 		output any
+		want   string
 	}{
-		{name: "false", output: false},
-		{name: "zero int", output: 0},
-		{name: "zero float", output: 0.0},
+		{name: "false", output: false, want: "False"},
+		{name: "zero int", output: 0, want: "0"},
+		{name: "zero float", output: 0.0, want: "0.0"},
 	}
 
 	for _, tt := range tests {
@@ -807,8 +826,8 @@ func TestMakeFunctionCallOutputUsesEmptyStringForFalsyOutputs(t *testing.T) {
 			if result.FncCallOut == nil {
 				t.Fatal("FncCallOut = nil, want successful output")
 			}
-			if result.FncCallOut.IsError || result.FncCallOut.Output != "" {
-				t.Fatalf("FncCallOut = %#v, want empty successful output", result.FncCallOut)
+			if result.FncCallOut.IsError || result.FncCallOut.Output != tt.want {
+				t.Fatalf("FncCallOut = %#v, want %q", result.FncCallOut, tt.want)
 			}
 			if result.RawOutput != tt.output {
 				t.Fatalf("RawOutput = %#v, want original output %#v", result.RawOutput, tt.output)
@@ -843,14 +862,14 @@ func TestMakeFunctionCallOutputTimestampsCreatedOutputs(t *testing.T) {
 	}
 }
 
-func TestMakeFunctionCallOutputDropsInvalidStructuredOutputs(t *testing.T) {
+func TestMakeFunctionCallOutputReportsInvalidStructuredOutputs(t *testing.T) {
 	call := FunctionCall{CallID: "call_lookup", Name: "lookup", Arguments: "{}"}
 	output := map[string]any{"bad": func() {}}
 
 	result := MakeFunctionCallOutput(call, output, nil)
 
-	if result.FncCallOut != nil {
-		t.Fatalf("FncCallOut = %#v, want nil for invalid structured output", result.FncCallOut)
+	if result.FncCallOut == nil || !result.FncCallOut.IsError || result.FncCallOut.Output != "the tool returned an invalid output" {
+		t.Fatalf("FncCallOut = %#v, want invalid output error", result.FncCallOut)
 	}
 	if result.RawOutput == nil {
 		t.Fatal("RawOutput = nil, want original invalid output retained")

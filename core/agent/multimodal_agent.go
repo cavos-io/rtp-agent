@@ -1461,7 +1461,12 @@ func (ma *MultimodalAgent) appendRealtimeToolResults(calls []*llm.FunctionCall, 
 			ma.session.Logger().Errorw("failed to create realtime function tools executed event", err)
 			return
 		}
-		ev.ReplyRequired = len(results) > 0
+		for _, result := range results {
+			if !result.output.SuppressReply {
+				ev.ReplyRequired = true
+				break
+			}
+		}
 		emitted := ma.session.EmitFunctionToolsExecuted(*ev)
 		ev = &emitted
 	}

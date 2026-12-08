@@ -6110,7 +6110,9 @@ func TestAgentActivitySuppressesCanceledProviderErrorDuringSessionTeardown(t *te
 	errorEvents := session.ErrorEvents()
 	session.signalTeardown()
 
-	activity.OnError(fmt.Errorf("provider request: %w", context.Canceled), &fakePipelineTTS{})
+	for _, source := range []any{&fakeGenerationLLM{}, &fakePipelineSTT{}, &fakePipelineTTS{}} {
+		activity.OnError(fmt.Errorf("provider request: %w", context.Canceled), source)
+	}
 
 	select {
 	case ev := <-errorEvents:

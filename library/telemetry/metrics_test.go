@@ -521,3 +521,28 @@ func TestTTSMetricsCarriesTokenAndConnectionMetadata(t *testing.T) {
 		t.Fatal("ConnectionReused = false, want true")
 	}
 }
+
+func TestEOTInferenceMetricsJSON(t *testing.T) {
+	metric := &EOTInferenceMetrics{Timestamp: time.Unix(2, 500000000), TotalDuration: .5, DetectionDelay: .25, PredictionDuration: .125}
+	for _, count := range []*int{nil, new(0), new(3)} {
+		metric.NumRequests = count
+		data, err := json.Marshal(metric)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if count != nil {
+			want = *count
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		meta, hasMeta := fields["metadata"]
+		if len(fields) != 7 || !hasMeta || meta != nil || fields["type"] != "eot_inference_metrics" ||
+			fields["timestamp"] != 2.5 || fields["total_duration"] != .5 || fields["detection_delay"] != .25 ||
+			fields["prediction_duration"] != .125 || fields["num_requests"] != float64(want) {
+			t.Fatalf("unexpected metric JSON: %s", data)
+		}
+	}
+}

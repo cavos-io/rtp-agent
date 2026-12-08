@@ -156,6 +156,7 @@ func (s *STT) Capabilities() stt.STTCapabilities {
 	}
 	return stt.STTCapabilities{
 		Streaming:         realtime,
+		ManualFlush:       realtime && s.serverVAD == nil,
 		InterimResults:    true,
 		Diarization:       false,
 		AlignedTranscript: aligned,
@@ -237,6 +238,7 @@ func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream,
 	streamCtx, cancel := context.WithCancel(ctx)
 	streamNow := time.Now()
 	stream := &elevenLabsSTTStream{
+		batchModel:         !elevenLabsSTTIsRealtime(s.modelID),
 		conn:               conn,
 		events:             make(chan *stt.SpeechEvent, 100),
 		errCh:              make(chan error, 1),
@@ -522,6 +524,7 @@ func elevenLabsIntPtrEqual(a, b *int) bool {
 }
 
 type elevenLabsSTTStream struct {
+	batchModel         bool
 	conn               *websocket.Conn
 	connVersion        int64
 	events             chan *stt.SpeechEvent
@@ -533,6 +536,7 @@ type elevenLabsSTTStream struct {
 	cancel             context.CancelFunc
 	sampleRate         int
 	audioBuf           *audio.AudioByteStream
+	uncommittedSamples int
 	audioDur           float64
 	usageLastFlush     time.Time
 	usageFlushInterval time.Duration
@@ -562,6 +566,7 @@ func (s *elevenLabsSTTStream) PushFrame(frame *model.AudioFrame) error {
 	if s.audioBuf == nil {
 		s.audioBuf = audio.NewAudioByteStream(uint32(s.sampleRate), 1, uint32(s.sampleRate/20))
 	}
+	s.uncommittedSamples += len(frame.Data) / 2
 	for _, chunk := range s.audioBuf.Push(frame.Data) {
 		if err := s.writeMessageLocked(buildElevenLabsSTTAudioChunkMessage(chunk.Data, s.sampleRate, false)); err != nil {
 			return err
@@ -571,6 +576,11 @@ func (s *elevenLabsSTTStream) PushFrame(frame *model.AudioFrame) error {
 	return nil
 }
 
+func (s *elevenLabsSTTStream) ManualFlush() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.batchModel && s.state != nil && !s.state.serverVAD
+}
 func (s *elevenLabsSTTStream) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -581,7 +591,7 @@ func (s *elevenLabsSTTStream) Flush() error {
 		return io.ErrClosedPipe
 	}
 	if s.audioBuf == nil {
-		return nil
+		s.audioBuf = audio.NewAudioByteStream(uint32(s.sampleRate), 1, uint32(s.sampleRate/20))
 	}
 	flushed := false
 	for _, chunk := range s.audioBuf.Flush() {
@@ -590,6 +600,17 @@ func (s *elevenLabsSTTStream) Flush() error {
 			return err
 		}
 		s.addAudioDurationLocked(audio.CalculateFrameDuration(chunk))
+	}
+	if !s.batchModel && s.state != nil && !s.state.serverVAD {
+		if missing := s.sampleRate*3/10 - s.uncommittedSamples; missing > 0 {
+			if err := s.writeMessageLocked(buildElevenLabsSTTAudioChunkMessage(make([]byte, missing*2), s.sampleRate, false)); err != nil {
+				return err
+			}
+		}
+		if err := s.writeMessageLocked(buildElevenLabsSTTAudioChunkMessage(nil, s.sampleRate, true)); err != nil {
+			return err
+		}
+		s.uncommittedSamples = 0
 	}
 	if flushed {
 		s.emitRecognitionUsageLocked()
@@ -677,6 +698,7 @@ func (s *elevenLabsSTTStream) reconnect(streamURL string, headers http.Header, s
 	s.conn = conn
 	s.connVersion++
 	s.audioBuf = nil
+	s.uncommittedSamples = 0
 	if s.state != nil {
 		s.state.serverVAD = serverVAD
 	}
@@ -869,7 +891,9 @@ func (s *elevenLabsSTTStream) readLoop() {
 		if err := json.Unmarshal(payload, &data); err != nil {
 			continue
 		}
+		s.mu.Lock()
 		events, err := processElevenLabsSTTStreamEvent(s.state, data)
+		s.mu.Unlock()
 		if err != nil {
 			continue
 		}

@@ -10,12 +10,12 @@ import (
 	"github.com/cavos-io/rtp-agent/core/vad"
 )
 
-func newSpeechStartPipeline(mode TurnDetectionMode, fromSTT, voiceActivity bool) (*PipelineAgent, *AgentSession, *AgentActivity) {
+func newSpeechStartPipeline(mode TurnDetectionMode) (*PipelineAgent, *AgentSession, *AgentActivity) {
 	base := NewAgent("test")
-	session := NewAgentSession(base, nil, AgentSessionOptions{TurnDetection: mode, SpeechStartFromSTT: fromSTT})
+	session := NewAgentSession(base, nil, AgentSessionOptions{TurnDetection: mode})
 	activity := NewAgentActivity(base, session)
 	session.activity = activity
-	pipeline := NewPipelineAgent(nil, &fakePipelineSTT{voiceActivity: voiceActivity}, nil, nil, llm.NewChatContext())
+	pipeline := NewPipelineAgent(nil, &fakePipelineSTT{}, nil, nil, llm.NewChatContext())
 	pipeline.session = session
 	pipeline.ctx = context.Background()
 	session.Assistant = pipeline
@@ -44,112 +44,115 @@ func sawUserSpeaking(events <-chan UserStateChangedEvent) bool {
 	}
 }
 
-func TestSileroStartAloneDoesNotStartSpeechWhenSTTDecides(t *testing.T) {
-	pipeline, session, activity := newSpeechStartPipeline(TurnDetectionModeSTT, true, true)
+func TestLocalVADStartsSpeechBeforeSTT(t *testing.T) {
+	for _, mode := range []TurnDetectionMode{TurnDetectionModeSTT, TurnDetectionModeVAD} {
+		t.Run(string(mode), func(t *testing.T) {
+			p, session, _ := newSpeechStartPipeline(mode)
+			session.agentState = AgentStateSpeaking
+			events := session.UserStateChangedEvents()
+			p.vadLoop(vadEvents(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 0.1}))
+			if !sawUserSpeaking(events) {
+				t.Fatal("local VAD did not announce speech before an STT event")
+			}
+		})
+	}
+}
+
+func TestNativeSTTSpeechStartFollowsTurnMode(t *testing.T) {
+	for _, mode := range []TurnDetectionMode{TurnDetectionModeSTT, TurnDetectionModeVAD, TurnDetectionModeManual} {
+		t.Run(string(mode), func(t *testing.T) {
+			p, _, a := newSpeechStartPipeline(mode)
+			at := time.Now().Add(-2 * time.Second)
+			p.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(at)}})
+			if a.isUserSpeaking() != (mode == TurnDetectionModeSTT) {
+				t.Fatalf("speaking = %v in mode %s", a.isUserSpeaking(), mode)
+			}
+			if mode == TurnDetectionModeSTT {
+				a.userTurnMu.Lock()
+				started := a.userSpeechStartedAt
+				a.userTurnMu.Unlock()
+				if gap := started.Sub(at); gap < -time.Microsecond || gap > time.Microsecond {
+					t.Fatalf("speech start offset from provider timestamp = %v", gap)
+				}
+				p.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{{Type: stt.SpeechEventEndOfSpeech}}})
+				if a.isUserSpeaking() {
+					t.Fatal("STT end failed to end speech")
+				}
+			}
+		})
+	}
+}
+
+func TestNativeSTTBoundariesRespectAgentSpeechHold(t *testing.T) {
+	p, session, a := newSpeechStartPipeline(TurnDetectionModeSTT)
+	session.agentState = AgentStateSpeaking
+	a.holdSTTWhileAgentSpeaking = true
+	p.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now()), {Type: stt.SpeechEventEndOfSpeech}}})
+	if a.isUserSpeaking() || len(a.heldSTTEvents) != 2 {
+		t.Fatalf("speaking = %v, held = %d", a.isUserSpeaking(), len(a.heldSTTEvents))
+	}
+	if a.heldSTTEvents[0].Type != stt.SpeechEventStartOfSpeech || a.heldSTTEvents[1].Type != stt.SpeechEventEndOfSpeech {
+		t.Fatal("held boundaries out of order")
+	}
+}
+
+func TestLocalVADInterruptsActiveSpeechWithoutNativeEvents(t *testing.T) {
+	for _, mode := range []TurnDetectionMode{TurnDetectionModeSTT, TurnDetectionModeVAD} {
+		t.Run(string(mode), func(t *testing.T) {
+			pipeline, session, activity := newSpeechStartPipeline(mode)
+			session.Options.MinInterruptionDuration = 0.05
+			current := NewSpeechHandle(true, DefaultInputDetails())
+			defer current.MarkDone()
+			activity.currentSpeech = current
+			session.agentState = AgentStateSpeaking
+			pipeline.vadLoop(vadEvents(
+				&vad.VADEvent{Type: vad.VADEventStartOfSpeech},
+				&vad.VADEvent{Type: vad.VADEventInferenceDone, Speaking: true, SpeechDuration: 0.06},
+			))
+			waitForInterrupted(t, current)
+		})
+	}
+}
+
+func TestLocalVADInManualModeLeavesCurrentSpeechPlaying(t *testing.T) {
+	pipeline, session, activity := newSpeechStartPipeline(TurnDetectionModeManual)
+	session.Options.MinInterruptionDuration = 0.05
+	current := NewSpeechHandle(true, DefaultInputDetails())
+	defer current.MarkDone()
+	activity.currentSpeech = current
+	session.agentState = AgentStateSpeaking
 	events := session.UserStateChangedEvents()
 
 	pipeline.vadLoop(vadEvents(
-		&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 0.1},
-		&vad.VADEvent{Type: vad.VADEventInferenceDone, SpeechDuration: 2, RawAccumulatedSpeech: 2},
+		&vad.VADEvent{Type: vad.VADEventStartOfSpeech},
+		&vad.VADEvent{Type: vad.VADEventInferenceDone, Speaking: true, SpeechDuration: 0.1},
 		&vad.VADEvent{Type: vad.VADEventEndOfSpeech},
 	))
 
-	if sawUserSpeaking(events) || activity.isUserSpeaking() {
-		t.Fatal("an unconfirmed Silero start must not put the user in speaking state")
+	if !sawUserSpeaking(events) {
+		t.Fatal("manual mode lost the VAD start event")
+	}
+	if current.IsInterrupted() {
+		t.Fatal("manual mode interrupted playback on VAD inference")
+	}
+	if activity.isUserSpeaking() {
+		t.Fatal("manual mode lost the VAD end event")
 	}
 }
 
-func TestSTTStartBorrowsRecentSileroStartTime(t *testing.T) {
-	pipeline, session, activity := newSpeechStartPipeline(TurnDetectionModeSTT, true, true)
-	pipeline.vadLoop(vadEvents(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 0.3}))
-	sttAt := time.Now()
-
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(sttAt)}})
-
-	if !activity.isUserSpeaking() || session.UserStateValue() != UserStateSpeaking {
-		t.Fatal("an STT start must put the user in speaking state")
+func TestRepeatedProviderStartKeepsOpenSpeechEpoch(t *testing.T) {
+	pipeline, _, activity := newSpeechStartPipeline(TurnDetectionModeSTT)
+	first := time.Now().Add(-time.Second)
+	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(first)}})
+	epoch := activity.speechEpoch()
+	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now())}})
+	if epoch == 0 || activity.speechEpoch() != epoch {
+		t.Fatal("a second start split the open turn")
 	}
 	activity.userTurnMu.Lock()
 	started := activity.userSpeechStartedAt
 	activity.userTurnMu.Unlock()
-	if gap := sttAt.Sub(started); gap < 200*time.Millisecond || gap > 600*time.Millisecond {
-		t.Fatalf("speech start is %v before the STT start, want Silero's earlier time (about 0.3 s)", gap)
-	}
-}
-
-func TestSTTStartIgnoresStaleSileroStartTime(t *testing.T) {
-	pipeline, _, activity := newSpeechStartPipeline(TurnDetectionModeSTT, true, true)
-	pipeline.vadLoop(vadEvents(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 3}))
-	sttAt := time.Now()
-
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(sttAt)}})
-
-	activity.userTurnMu.Lock()
-	started := activity.userSpeechStartedAt
-	activity.userTurnMu.Unlock()
-	if gap := sttAt.Sub(started); gap < -50*time.Millisecond || gap > 50*time.Millisecond {
-		t.Fatalf("speech start is %v before the STT start, want the STT's own time", gap)
-	}
-}
-
-func TestSileroStartActsWhileSTTSpeechIsOpen(t *testing.T) {
-	pipeline, _, activity := newSpeechStartPipeline(TurnDetectionModeSTT, true, true)
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now())}})
-	pipeline.vadLoop(vadEvents(
-		&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 0.1},
-		&vad.VADEvent{Type: vad.VADEventEndOfSpeech},
-	))
-
-	if activity.isUserSpeaking() {
-		t.Fatal("Silero's end of a confirmed segment must end user speech as before")
-	}
-}
-
-func TestSTTStartActsInVADTurnModeWhenSTTDecides(t *testing.T) {
-	pipeline, _, activity := newSpeechStartPipeline(TurnDetectionModeVAD, true, true)
-
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now())}})
-
-	if !activity.isUserSpeaking() {
-		t.Fatal("the STT decides speech start regardless of the turn detection mode")
-	}
-}
-
-func TestSTTSpeechBoundariesBypassHoldWhileAgentSpeaking(t *testing.T) {
-	pipeline, session, activity := newSpeechStartPipeline(TurnDetectionModeSTT, true, true)
-	session.agentState = AgentStateSpeaking
-	activity.holdSTTWhileAgentSpeaking = true
-
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now())}})
-
-	if !activity.isUserSpeaking() {
-		t.Fatal("an STT start while the agent speaks must start user speech, not wait in the hold buffer")
-	}
-
-	pipeline.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{{Type: stt.SpeechEventEndOfSpeech}}})
-
-	if activity.isUserSpeaking() {
-		t.Fatal("an STT end while the agent speaks must end user speech")
-	}
-	if held := len(activity.heldSTTEvents); held != 0 {
-		t.Fatalf("held STT events = %d, want speech boundaries never held when the STT decides", held)
-	}
-}
-
-func TestSileroDecidesWithoutSTTVoiceActivity(t *testing.T) {
-	for name, tc := range map[string]struct{ fromSTT, voiceActivity bool }{
-		"option off":            {false, true},
-		"no STT voice activity": {true, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			pipeline, session, _ := newSpeechStartPipeline(TurnDetectionModeSTT, tc.fromSTT, tc.voiceActivity)
-			events := session.UserStateChangedEvents()
-
-			pipeline.vadLoop(vadEvents(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: 0.1}))
-
-			if !sawUserSpeaking(events) {
-				t.Fatal("Silero must start speech when the STT does not decide")
-			}
-		})
+	if delta := started.Sub(first); delta < -time.Microsecond || delta > time.Microsecond {
+		t.Fatalf("repeated speech start shifted the onset by %v", delta)
 	}
 }

@@ -3,7 +3,6 @@ package beta
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,8 +40,6 @@ type STT struct {
 	options                           llm.APIConnectOptions
 	finalizeTimeout                   time.Duration
 	voiceActivity                     bool
-	streamEndOnFlush                  bool
-	streamEndDelay                    time.Duration
 }
 
 type STTOption func(*STT)
@@ -65,8 +62,9 @@ func WithSTTSampleRate(value uint32) STTOption { return func(s *STT) { s.sampleR
 
 func WithSTTVoiceActivity(value bool) STTOption { return func(s *STT) { s.voiceActivity = value } }
 
-func WithSTTStreamEndOnFlush(delay time.Duration) STTOption {
-	return func(s *STT) { s.streamEndOnFlush, s.streamEndDelay = true, delay }
+// Deprecated: Gemini flushes turn boundaries immediately. The delay is ignored.
+func WithSTTStreamEndOnFlush(time.Duration) STTOption {
+	return func(*STT) {}
 }
 func WithSTTConnectOptions(value llm.APIConnectOptions) STTOption {
 	return func(s *STT) { s.options = value }
@@ -107,7 +105,7 @@ func (s *STT) Model() string           { return s.model }
 func (s *STT) Provider() string        { return "google" }
 func (s *STT) InputSampleRate() uint32 { return s.sampleRate }
 func (s *STT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, InterimResults: true, ProviderEndpointing: true, VoiceActivity: s.voiceActivity}
+	return stt.STTCapabilities{Streaming: true, InterimResults: true, ManualFlush: true}
 }
 func (s *STT) Recognize(context.Context, []*model.AudioFrame, string) (*stt.SpeechEvent, error) {
 	return nil, errors.New("gemini STT only supports streaming recognition")
@@ -169,7 +167,6 @@ type recognizeStream struct {
 	err         error // Written before done/events close; read only after events is closed.
 
 	audioSinceStreamEnd bool
-	streamEndTimer      *time.Timer
 }
 
 func (s *recognizeStream) PushFrame(frame *model.AudioFrame) error {
@@ -188,10 +185,6 @@ func (s *recognizeStream) PushFrame(frame *model.AudioFrame) error {
 		return errors.New("gemini STT input sample rate changed")
 	}
 	s.inputRate = frame.SampleRate
-	if s.streamEndTimer != nil && loudPCM(frame.Data) {
-		s.streamEndTimer.Stop()
-		s.streamEndTimer = nil
-	}
 	if frame.SampleRate != s.owner.sampleRate {
 		if s.resampler == nil {
 			var err error
@@ -246,60 +239,31 @@ func (s *recognizeStream) flush() error {
 	return nil
 }
 
-// Flush drains resampled audio. Only WithSTTStreamEndOnFlush makes it finalize
-// the Gemini turn; by default it matches the Python plugin's ignored flush sentinel.
+// Flush sends the buffered audio and ends the current Gemini turn on the open session.
 func (s *recognizeStream) Flush() error {
+	_, err := s.FlushTurnBoundary()
+	return err
+}
+
+func (s *recognizeStream) FlushTurnBoundary() (bool, error) {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	if err := s.checkInput(); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.flush(); err != nil {
-		return err
+		return false, err
 	}
-	if !s.owner.streamEndOnFlush || !s.audioSinceStreamEnd {
-		return nil
+	if !s.audioSinceStreamEnd {
+		return false, nil
 	}
-	if s.owner.streamEndDelay <= 0 {
-		return s.endAudioStream()
+	if err := s.enqueue(inputMessage{streamEnd: true}); err != nil {
+		return false, err
 	}
-	if s.streamEndTimer != nil {
-		s.streamEndTimer.Stop()
-	}
-	var timer *time.Timer
-	timer = time.AfterFunc(s.owner.streamEndDelay, func() {
-		s.inputMu.Lock()
-		defer s.inputMu.Unlock()
-		if s.streamEndTimer != timer || s.checkInput() != nil {
-			return
-		}
-		_ = s.endAudioStream()
-	})
-	s.streamEndTimer = timer
-	return nil
-}
-
-func (s *recognizeStream) endAudioStream() error {
-	s.streamEndTimer = nil
 	s.audioSinceStreamEnd = false
-	logger.Logger.Debugw("gemini.audio_stream_end")
-	return s.enqueue(inputMessage{streamEnd: true})
+	return true, nil
 }
 
-const speechFloorMeanSquare = 327.68 * 327.68 // -40 dBFS
-
-func loudPCM(data []byte) bool {
-	n := len(data) / 2
-	if n == 0 {
-		return false
-	}
-	var sum float64
-	for i := 0; i+1 < len(data); i += 2 {
-		v := float64(int16(binary.LittleEndian.Uint16(data[i:])))
-		sum += v * v
-	}
-	return sum/float64(n) > speechFloorMeanSquare
-}
 func (s *recognizeStream) EndInput() error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
@@ -478,11 +442,12 @@ func (s *recognizeStream) attempt() (ended bool, connectedFor time.Duration, res
 	defer func() { connectedFor = time.Since(connectedAt) }()
 	ctx, cancel := context.WithCancel(s.ctx)
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	var pendingFlushes atomic.Int64
 	var sentEnd atomic.Bool
 	var timedOut atomic.Bool
 	sent := make(chan error, 1)
-	go func() { sent <- s.send(ctx, cancel, c, &sentEnd, &timedOut) }()
-	err = s.receive(ctx, c, &sentEnd)
+	go func() { sent <- s.send(ctx, cancel, c, &pendingFlushes, &sentEnd, &timedOut) }()
+	err = s.receive(ctx, c, &pendingFlushes, &sentEnd)
 	cancel()
 	_ = c.Close()
 	stop()
@@ -498,7 +463,7 @@ func (s *recognizeStream) attempt() (ended bool, connectedFor time.Duration, res
 	return sentEnd.Load(), 0, err
 }
 
-func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, sentEnd, timedOut *atomic.Bool) error {
+func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, pendingFlushes *atomic.Int64, sentEnd, timedOut *atomic.Bool) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -512,6 +477,10 @@ func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c
 			}{}
 			payload.RealtimeInput.Audio = input.audio
 			payload.RealtimeInput.AudioStreamEnd = input.end || input.streamEnd
+			if input.streamEnd {
+				// Register before writing: the reader may see the reply immediately.
+				pendingFlushes.Add(1)
+			}
 			if input.end {
 				sentEnd.Store(true)
 			}
@@ -540,8 +509,9 @@ func (s *recognizeStream) send(ctx context.Context, cancel context.CancelFunc, c
 	}
 }
 
-func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEnd *atomic.Bool) error {
+func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, pendingFlushes *atomic.Int64, sentEnd *atomic.Bool) error {
 	pending := ""
+	turnHadFinal := false
 	heard := false
 	language := s.language
 	if language == "" {
@@ -551,7 +521,7 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 	goAway := false
 	emit := func(kind stt.SpeechEventType, text string) bool {
 		event := &stt.SpeechEvent{Type: kind}
-		if kind != stt.SpeechEventEndOfSpeech {
+		if text != "" {
 			event.Alternatives = []stt.SpeechData{{Text: text, Language: language, Confidence: 1}}
 		}
 		select {
@@ -565,6 +535,10 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 		}
 	}
 	final := func(text string) bool {
+		turnHadFinal = true
+		if pendingFlushes.Load() > 0 {
+			pendingFlushes.Add(-1)
+		}
 		pending = ""
 		return emit(stt.SpeechEventFinalTranscript, text) && emit(stt.SpeechEventEndOfSpeech, "")
 	}
@@ -634,6 +608,17 @@ func (s *recognizeStream) receive(ctx context.Context, c *websocket.Conn, sentEn
 				return err
 			}
 			language = fallback
+		}
+		if sc.TurnComplete {
+			// A text final already resolved its flush. Gemini may send this
+			// completion separately, after the writer has sent another boundary.
+			if !turnHadFinal && pendingFlushes.Load() > 0 {
+				pendingFlushes.Add(-1)
+				if !emit(stt.SpeechEventFinalTranscript, "") {
+					return ctx.Err()
+				}
+			}
+			turnHadFinal = false
 		}
 		if sentEnd.Load() && (sc.TurnComplete || sc.GenerationComplete || (sc.InputTranscription != nil && sc.InputTranscription.Finished)) {
 			return finishPending()

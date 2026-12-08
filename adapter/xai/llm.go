@@ -194,7 +194,7 @@ func xaiToolChoicePayload(choice llm.ToolChoice) any {
 type xaiStream struct {
 	resp     *http.Response
 	scanner  *bufio.Scanner
-	thinking bool
+	thinking llm.ThinkingTokenFilter
 	closed   bool
 }
 
@@ -422,7 +422,8 @@ func (s *xaiStream) Next() (*llm.ChatChunk, error) {
 		var chunk struct {
 			ID      string `json:"id"`
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Role      string        `json:"role"`
 					Content   string        `json:"content"`
 					ToolCalls []xaiToolCall `json:"tool_calls"`
@@ -435,7 +436,7 @@ func (s *xaiStream) Next() (*llm.ChatChunk, error) {
 		}
 
 		if len(chunk.Choices) > 0 {
-			content, ok := llm.StripThinkingTokens(chunk.Choices[0].Delta.Content, &s.thinking)
+			content, ok := s.thinking.Filter(chunk.Choices[0].Delta.Content, chunk.Choices[0].FinishReason != "")
 			if !ok {
 				continue
 			}

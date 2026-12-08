@@ -56,6 +56,11 @@ def load_reference_misc():
     sys.modules.setdefault("livekit.agents.utils", utils_mod)
     sys.modules["livekit.agents.types"] = types_mod
 
+    import logging
+    log = types.ModuleType("livekit.agents.log")
+    log.logger = logging.getLogger("livekit.agents")
+    sys.modules[log.__name__] = log
+
     spec = importlib.util.spec_from_file_location("livekit.agents.utils.misc", misc_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load reference misc.py from {misc_path}")

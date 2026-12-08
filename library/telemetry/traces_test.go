@@ -34,6 +34,7 @@ func TestTraceContentPolicy(t *testing.T) {
 			t.Cleanup(func() { _ = o.Shutdown(context.Background()) })
 			ctx, span := StartSpan(o.Context(context.Background()), "test", trace.WithAttributes(attribute.String("lk.pii.user_input", "secret")))
 			span.SetAttributes(attribute.String("gen_ai.input.messages", "secret"), attribute.Int(AttrGenAIUsageInputTokens, 7))
+			span.SetAttributes(attribute.String(AttrSTTEvents, `[{"type":"final_transcript","received_at":1,"transcript_length":6}]`))
 			span.AddEvent("gen_ai.user.message", trace.WithAttributes(attribute.String("content", "secret")))
 			span.RecordError(errors.New("secret"))
 			span.SetStatus(codes.Error, "secret")
@@ -41,6 +42,9 @@ func TestTraceContentPolicy(t *testing.T) {
 			child.End()
 			span.End()
 			got := recorder.Ended()[1]
+			if testSpanAttributes(got)[AttrSTTEvents] == "" {
+				t.Fatal("STT event metadata removed")
+			}
 			if (testSpanAttributes(got)["lk.pii.user_input"] == "secret") != tc.keep {
 				t.Fatalf("content policy: %v", got.Attributes())
 			}

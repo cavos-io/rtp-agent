@@ -32,6 +32,7 @@ const (
 )
 
 type STT struct {
+	manualMode         bool
 	mu                 sync.Mutex
 	apiKey             string
 	baseURL            string
@@ -56,6 +57,13 @@ type STT struct {
 }
 
 type STTOption func(*STT)
+
+func WithAssemblyAISTTManualMode(enabled bool) STTOption {
+	return func(s *STT) { s.manualMode = enabled }
+}
+func (s *STT) supportsManualMode() bool {
+	return s.manualMode && s.speechModel == "assemblyai-stt-3-7-realtime-agent" && (s.speakerLabels == nil || !*s.speakerLabels)
+}
 
 func WithAssemblyAISTTBaseURL(baseURL string) STTOption {
 	return func(s *STT) {
@@ -175,15 +183,17 @@ func NewSTT(apiKey string, opts ...STTOption) *STT {
 		apiKey = os.Getenv("ASSEMBLYAI_API_KEY")
 	}
 	provider := &STT{
-		apiKey:         apiKey,
-		baseURL:        defaultAssemblyAIBaseURL,
-		sampleRate:     defaultAssemblyAISampleRate,
-		encoding:       defaultAssemblyAIEncoding,
-		speechModel:    defaultAssemblyAISpeechModel,
-		minTurnSilence: intPtr(defaultAssemblyAIMinTurnSilence),
+		apiKey:      apiKey,
+		baseURL:     defaultAssemblyAIBaseURL,
+		sampleRate:  defaultAssemblyAISampleRate,
+		encoding:    defaultAssemblyAIEncoding,
+		speechModel: defaultAssemblyAISpeechModel,
 	}
 	for _, opt := range opts {
 		opt(provider)
+	}
+	if !provider.manualMode && provider.minTurnSilence == nil {
+		provider.minTurnSilence = intPtr(defaultAssemblyAIMinTurnSilence)
 	}
 	if provider.speechModel == "u3-rt-pro" && provider.continuousPartials == nil {
 		provider.continuousPartials = boolPtr(true)
@@ -205,7 +215,8 @@ func (s *STT) InputSampleRate() uint32 {
 }
 
 func (s *STT) Capabilities() stt.STTCapabilities {
-	return stt.STTCapabilities{Streaming: true, InterimResults: true, Diarization: s.speakerLabels != nil && *s.speakerLabels, AlignedTranscript: "word", OfflineRecognize: false}
+	return stt.STTCapabilities{Streaming: true,
+		ManualFlush: s.supportsManualMode(), InterimResults: true, Diarization: s.speakerLabels != nil && *s.speakerLabels, AlignedTranscript: "word", OfflineRecognize: false}
 }
 
 func (s *STT) UpdateOptions(opts ...STTOption) {
@@ -313,6 +324,7 @@ func (s *STT) Stream(ctx context.Context, language string) (stt.RecognizeStream,
 	}
 
 	stream := &assemblyAISTTStream{
+		manualMode: s.manualMode,
 		conn:       conn,
 		events:     make(chan *stt.SpeechEvent, 10),
 		errCh:      make(chan error, 1),
@@ -351,7 +363,10 @@ func (s *STT) validateStreamConfig() error {
 	if s.apiKey == "" {
 		return fmt.Errorf("AssemblyAI API key is required. Pass one in via the apiKey parameter, or set it as the ASSEMBLYAI_API_KEY environment variable")
 	}
-	if s.speechModel != "u3-rt-pro" {
+	if s.manualMode && !s.supportsManualMode() {
+		return fmt.Errorf("AssemblyAI manual mode requires assemblyai-stt-3-7-realtime-agent with speaker labels disabled")
+	}
+	if s.speechModel != "u3-rt-pro" && s.speechModel != "assemblyai-stt-3-7-realtime-agent" {
 		if s.prompt != "" {
 			return fmt.Errorf("the prompt parameter is only supported with the u3-rt-pro model")
 		}
@@ -371,6 +386,9 @@ func buildAssemblyAIStreamURL(s *STT) string {
 		return ""
 	}
 	q := u.Query()
+	if s.manualMode {
+		q.Set("mode", "manual")
+	}
 	q.Set("sample_rate", strconv.Itoa(s.sampleRate))
 	q.Set("encoding", s.encoding)
 	q.Set("speech_model", s.speechModel)
@@ -402,7 +420,7 @@ func buildAssemblyAIStreamURL(s *STT) string {
 	if s.languageDetection != nil {
 		q.Set("language_detection", strconv.FormatBool(*s.languageDetection))
 	} else {
-		q.Set("language_detection", strconv.FormatBool(strings.Contains(s.speechModel, "multilingual") || s.speechModel == "u3-rt-pro"))
+		q.Set("language_detection", strconv.FormatBool(strings.Contains(s.speechModel, "multilingual") || s.speechModel == "u3-rt-pro" || s.speechModel == "assemblyai-stt-3-7-realtime-agent"))
 	}
 	if s.prompt != "" {
 		q.Set("prompt", s.prompt)
@@ -500,13 +518,16 @@ func assemblyAITimedStrings(words []assemblyAIWord, startTimeOffset float64) []s
 	return timed
 }
 
+func (s *assemblyAISTTStream) ManualFlush() bool { return s.manualMode }
+
 type assemblyAISTTStream struct {
-	conn   *websocket.Conn
-	events chan *stt.SpeechEvent
-	errCh  chan error
-	mu     sync.Mutex
-	closed bool
-	owner  *STT
+	manualMode bool
+	conn       *websocket.Conn
+	events     chan *stt.SpeechEvent
+	errCh      chan error
+	mu         sync.Mutex
+	closed     bool
+	owner      *STT
 
 	writeBinary func([]byte) error
 	writeJSON   func(any) error
@@ -974,6 +995,11 @@ func (s *assemblyAISTTStream) Flush() error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return io.ErrClosedPipe
+	}
+	// Full 50ms frames have already been sent. Keep a subminimum tail for
+	// the next write, as AssemblyAI rejects short standalone packets.
+	if s.manualMode {
+		return s.writeJSONData(map[string]string{"type": "ForceEndpoint"})
 	}
 	if s.audioBuf == nil {
 		return nil
