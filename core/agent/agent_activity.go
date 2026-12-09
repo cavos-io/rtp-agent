@@ -155,7 +155,7 @@ type AgentActivity struct {
 	interimCommittedTurn bool
 	committedSpeechSeq   uint64
 	lateFinalPendingSeq  uint64
-	lateFinalQueue       []*llm.ChatMessage
+	lateFinalQueue       []queuedLateFinal
 	lateFinalMu          sync.Mutex
 
 	providerUnsubscribes []func()
@@ -2412,7 +2412,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		}
 		queued := a.lateFinalPendingSeq == speechSeq
 		if queued {
-			a.lateFinalQueue = append(a.lateFinalQueue, msg)
+			a.lateFinalQueue = append(a.lateFinalQueue, queuedLateFinal{speechSeq: speechSeq, ev: cloneSpeechEvent(ev), msg: msg})
 		}
 		a.userTurnMu.Unlock()
 		a.Session.Logger().Infow("storing late final transcript for already-committed turn", "transcript", transcript)
@@ -4210,20 +4210,42 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
+type queuedLateFinal struct {
+	speechSeq uint64
+	ev        *stt.SpeechEvent
+	msg       *llm.ChatMessage
+}
+
 func (a *AgentActivity) finishLateFinalCommit(speechSeq uint64, answered bool) {
 	a.lateFinalMu.Lock()
-	defer a.lateFinalMu.Unlock()
 	a.userTurnMu.Lock()
-	var queued []*llm.ChatMessage
+	var queued, kept []queuedLateFinal
+	for _, item := range a.lateFinalQueue {
+		if item.speechSeq <= speechSeq {
+			queued = append(queued, item)
+		} else {
+			kept = append(kept, item)
+		}
+	}
+	a.lateFinalQueue = kept
 	if a.lateFinalPendingSeq == speechSeq {
-		queued, a.lateFinalQueue, a.lateFinalPendingSeq = a.lateFinalQueue, nil, 0
+		a.lateFinalPendingSeq = 0
 	}
 	if !answered && a.committedSpeechSeq == speechSeq {
 		a.committedSpeechSeq = 0
 	}
 	a.userTurnMu.Unlock()
-	for _, msg := range queued {
-		a.commitUserMessage(msg)
+	var replay []*stt.SpeechEvent
+	for _, item := range queued {
+		if !answered && item.speechSeq == speechSeq {
+			replay = append(replay, item.ev)
+			continue
+		}
+		a.commitUserMessage(item.msg)
+	}
+	a.lateFinalMu.Unlock()
+	for _, ev := range replay {
+		a.processFinalTranscript(ev, true)
 	}
 }
 

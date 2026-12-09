@@ -7143,6 +7143,95 @@ func TestAgentActivityLateFinalDuringTurnCompletionIsStoredAfterTurnMessage(t *t
 	waitForUserMessages(t, agent.Agent, "belum", "belum bayar")
 }
 
+type stopOnceTurnAgent struct {
+	*Agent
+	entered chan struct{}
+	release chan struct{}
+	turns   chan *llm.ChatMessage
+	calls   int
+}
+
+func (a *stopOnceTurnAgent) OnUserTurnCompleted(ctx context.Context, chatCtx *llm.ChatContext, newMsg *llm.ChatMessage) error {
+	a.calls++
+	if a.calls == 1 {
+		a.entered <- struct{}{}
+		<-a.release
+		return llm.StopResponse{}
+	}
+	a.turns <- newMsg
+	return nil
+}
+
+func TestAgentActivityLateFinalQueuedDuringUnansweredTurnIsAnswered(t *testing.T) {
+	agent := &stopOnceTurnAgent{Agent: NewAgent("test"), entered: make(chan struct{}, 1), release: make(chan struct{}), turns: make(chan *llm.ChatMessage, 1)}
+	agent.TurnDetection = TurnDetectionModeVAD
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	agent.LLM = &fakeGenerationLLM{stream: &fakeGenerationLLMStream{}}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01})
+	activity := NewAgentActivity(agent, session)
+	t.Cleanup(activity.Stop)
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum", Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	select {
+	case <-agent.entered:
+	case <-time.After(time.Second):
+		t.Fatal("turn completion did not start")
+	}
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bayar", Confidence: 0.9}}})
+	close(agent.release)
+
+	select {
+	case msg := <-agent.turns:
+		if msg.TextContent() != "belum bayar" {
+			t.Fatalf("turn message text = %q, want queued late final answered", msg.TextContent())
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("late final queued during a turn that got no reply was not answered; user messages = %q", userMessageTexts(agent.Agent, false))
+	}
+}
+
+func TestAgentActivityLateFinalQueuedAcrossNextTurnKeepsOrder(t *testing.T) {
+	agent := &lateFinalBlockingAgent{Agent: NewAgent("test"), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	agent.TurnDetection = TurnDetectionModeVAD
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01})
+	activity := NewAgentActivity(agent, session)
+	t.Cleanup(activity.Stop)
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum", Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	select {
+	case <-agent.entered:
+	case <-time.After(time.Second):
+		t.Fatal("turn completion did not start")
+	}
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bayar", Confidence: 0.9}}})
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "nanti saya transfer", Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	deadline := time.Now().Add(time.Second)
+	for {
+		activity.userTurnMu.Lock()
+		claimed := !activity.pendingUserTranscriptPresent && activity.lateFinalPendingSeq == activity.committedSpeechSeq && activity.committedSpeechSeq > 1
+		activity.userTurnMu.Unlock()
+		if claimed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("next turn was not claimed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(agent.release)
+	waitForUserMessages(t, agent.Agent, "belum", "belum bayar", "nanti saya transfer")
+}
+
 func TestAgentActivityLateFinalAfterUnansweredTurnIsAnswered(t *testing.T) {
 	agent, activity := newLateFinalTestActivity(t)
 	agent.LLM = &fakeGenerationLLM{stream: &fakeGenerationLLMStream{}}
