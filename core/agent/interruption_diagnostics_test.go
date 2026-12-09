@@ -17,8 +17,8 @@ func TestAdaptiveVADOwnershipLogsFirstTrigger(t *testing.T) {
 			base := time.Now()
 			a.armBackchannelBoundary(base)
 			if source == "start_cooldown" {
-				a.startAdaptiveOverlap(base.Add(100 * time.Millisecond))
-				a.startAdaptiveOverlap(base.Add(200 * time.Millisecond))
+				a.startAdaptiveOverlap(base.Add(100 * time.Millisecond), nil)
+				a.startAdaptiveOverlap(base.Add(200 * time.Millisecond), nil)
 			} else {
 				a.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "Oke.", Confidence: 1}}})
 			}

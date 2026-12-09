@@ -16,6 +16,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/agent"
 	"github.com/cavos-io/rtp-agent/core/audio"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
+	"github.com/cavos-io/rtp-agent/core/vad"
 	"github.com/cavos-io/rtp-agent/library/logger"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -56,6 +57,7 @@ func (*AdaptiveInterruptionDetector) Provider() string { return "cavos" }
 
 var _ agent.InterruptionDetector = (*AdaptiveInterruptionDetector)(nil)
 var _ agent.InterruptionStream = (*cavosInterruptionStream)(nil)
+var _ agent.SampleAnchoredInterruptionStream = (*cavosInterruptionStream)(nil)
 
 func (d *AdaptiveInterruptionDetector) Stream(ctx context.Context) (agent.InterruptionStream, error) {
 	if err := ctx.Err(); err != nil {
@@ -185,6 +187,14 @@ func (s *cavosInterruptionStream) StartAgentSpeech() error {
 	return nil
 }
 func (s *cavosInterruptionStream) StartOverlap(t time.Time) error {
+	return s.startOverlap(t, nil)
+}
+
+func (s *cavosInterruptionStream) StartOverlapAtSample(t time.Time, onset vad.SpeechOnset) error {
+	return s.startOverlap(t, &onset)
+}
+
+func (s *cavosInterruptionStream) startOverlap(t time.Time, onset *vad.SpeechOnset) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.usableLocked(); err != nil {
@@ -201,8 +211,14 @@ func (s *cavosInterruptionStream) StartOverlap(t time.Time) error {
 	}
 	s.skipLocked("superseded", false, s.now())
 	elapsed := max(s.now().Sub(t), 0)
-	// Compute once: output sample count is the continuous audio timeline.
-	trigger := s.total - int64(elapsed.Seconds()*bargeSampleRate) + bargeSampleRate
+	start := s.total - int64(elapsed.Seconds()*bargeSampleRate)
+	if onset != nil {
+		if onset.Index < 0 || onset.Index > math.MaxInt64/bargeSampleRate-1 || onset.Rate == 0 || (s.inputRate != 0 && s.inputRate != onset.Rate) {
+			return errors.New("cavos barge-in: invalid VAD input sample position")
+		}
+		start = onset.Index * bargeSampleRate / int64(onset.Rate)
+	}
+	trigger := start + bargeSampleRate
 	ctx, cancel := context.WithCancel(s.ctx)
 	o := &cavosOverlap{startedAt: t, trigger: trigger, ctx: ctx, cancel: cancel}
 	s.overlap = o

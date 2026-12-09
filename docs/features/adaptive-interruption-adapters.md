@@ -58,6 +58,10 @@ type InterruptionStream interface {
 Here `model` is `core/audio/model`. `Stream` creates a pipeline-owned stream using
 the session run context. Pipeline shutdown closes it. Core pushes processed user
 audio after the audio hook, turn-stream input, and VAD input, before STT input.
+When VAD supplies a source sample onset, core calls the optional
+`SampleAnchoredInterruptionStream.StartOverlapAtSample` with the per-channel index
+and sample rate of the shared input. The timestamp still identifies the overlap.
+STT-only and agent-start boundaries use `StartOverlap`.
 Frames arrive outside overlaps too; the adapter decides which frames to retain
 and when to infer. Core sends the speech and overlap boundaries separately.
 

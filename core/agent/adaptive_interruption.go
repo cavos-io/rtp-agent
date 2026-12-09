@@ -38,6 +38,12 @@ type InterruptionStream interface {
 	Close() error
 }
 
+// SampleAnchoredInterruptionStream accepts an overlap onset on the shared VAD
+// and detector input timeline. startedAt remains the verdict correlation key.
+type SampleAnchoredInterruptionStream interface {
+	StartOverlapAtSample(startedAt time.Time, onset vad.SpeechOnset) error
+}
+
 func validateAdaptiveInterruption(opts AgentSessionOptions, vadModel vad.VAD, sttModel stt.STT) error {
 	switch opts.InterruptionMode {
 	case "", InterruptionModeVAD:
@@ -204,7 +210,7 @@ func (va *PipelineAgent) fallbackAdaptiveInterruption(err error) {
 
 // startAdaptiveOverlap mirrors the reference's audio-activity ownership for an
 // entire audible agent interval when an overlap begins inside the start cooldown.
-func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time) bool {
+func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time, onset *vad.SpeechOnset) bool {
 	if !a.adaptiveInterruptionActive() || !a.InterruptionEnabled() || a.Session.AgentStateValue() != AgentStateSpeaking {
 		return false
 	}
@@ -224,7 +230,14 @@ func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time) bool {
 	a.userTurnMu.Unlock()
 	a.adaptiveOverlapStartedAt.Store(startedAt.UnixNano())
 	a.adaptiveOverlapPending.Store(true)
-	if err := a.adaptiveStream().StartOverlap(startedAt); err != nil {
+	stream := a.adaptiveStream()
+	var err error
+	if anchored, ok := stream.(SampleAnchoredInterruptionStream); ok && onset != nil {
+		err = anchored.StartOverlapAtSample(startedAt, *onset)
+	} else {
+		err = stream.StartOverlap(startedAt)
+	}
+	if err != nil {
 		a.fallbackAdaptiveInterruption()
 		return false
 	}

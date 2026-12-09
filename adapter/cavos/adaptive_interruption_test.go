@@ -1,6 +1,7 @@
 package cavos
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -17,16 +18,16 @@ import (
 
 	"github.com/cavos-io/rtp-agent/adapter/cavos/spec"
 	"github.com/cavos-io/rtp-agent/core/agent"
+	"github.com/cavos-io/rtp-agent/core/audio"
 	"github.com/cavos-io/rtp-agent/core/audio/model"
+	"github.com/cavos-io/rtp-agent/core/vad"
 	"github.com/cavos-io/rtp-agent/library/logger"
 	protologger "github.com/livekit/protocol/logger"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 )
 
 // Tests use the real adapter with an in-memory RPC client; protocol tests below
@@ -133,7 +134,7 @@ func adaptiveTestStream(t *testing.T, predict bargePredictFunc) (*cavosInterrupt
 	t.Cleanup(func() { s.Close() })
 	return s, now
 }
-func adaptiveNext(t *testing.T, s *cavosInterruptionStream) (agent.OverlappingSpeechEvent, error) {
+func adaptiveNext(t *testing.T, s agent.InterruptionStream) (agent.OverlappingSpeechEvent, error) {
 	t.Helper()
 	type result struct {
 		ev  agent.OverlappingSpeechEvent
@@ -152,7 +153,7 @@ func adaptiveNext(t *testing.T, s *cavosInterruptionStream) (agent.OverlappingSp
 func adaptiveOK(context.Context, *spec.BargeInRequest, ...grpc.CallOption) (*spec.BargeInResponse, error) {
 	return &spec.BargeInResponse{Probability: .9, Threshold: .7, IsBargeIn: true}, nil
 }
-func adaptivePrepare(t *testing.T, s *cavosInterruptionStream, now time.Time) {
+func adaptivePrepare(t *testing.T, s agent.InterruptionStream, now time.Time) {
 	t.Helper()
 	if err := s.PushFrame(bargeFrame(0, 48000)); err != nil {
 		t.Fatal(err)
@@ -487,30 +488,49 @@ func (s *adaptiveGRPCServer) Predict(ctx context.Context, r *spec.BargeInRequest
 	return nil, status.FromContextError(ctx.Err()).Err()
 }
 func TestAdaptiveGeneratedGRPCClientUsesDeadline(t *testing.T) {
-	listener := bufconn.Listen(128 * 1024)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := grpc.NewServer()
 	svc := &adaptiveGRPCServer{requests: make(chan []byte, 1)}
 	spec.RegisterBargeInServiceV1Server(server, svc)
 	go server.Serve(listener)
 	defer server.Stop()
-	defer listener.Close()
-	conn, err := grpc.NewClient("passthrough:///barge-test", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	dir := t.TempDir()
+	detector := NewAdaptiveInterruptionDetector(WithAdaptiveInterruptionAddr(listener.Addr().String()), WithAdaptiveInterruptionDumpDir(dir))
+	if detector.Provider() != "cavos" || detector.Model() != "bargein-v50" {
+		t.Fatalf("unexpected detector metadata: provider=%q model=%q", detector.Provider(), detector.Model())
+	}
+	s, err := detector.Stream(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newCavosInterruptionStream(context.Background(), spec.NewBargeInServiceV1Client(conn), conn, "")
-	defer s.Close()
-	s.mu.Lock()
-	now := s.now()
-	s.now = func() time.Time { return now }
-	s.mu.Unlock()
+	t.Cleanup(func() { s.Close() })
+	now := time.Now()
 	adaptivePrepare(t, s, now)
 	_, err = adaptiveNext(t, s)
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("deadline missing: %v", err)
 	}
-	if pcm := <-svc.requests; len(pcm) != 64000 {
+	var pcm []byte
+	select {
+	case pcm = <-svc.requests:
+	default:
+		t.Fatal("configured server received no request")
+	}
+	if len(pcm) != 64000 {
 		t.Fatalf("wire PCM bytes=%d", len(pcm))
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dump, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d.wav", now.Add(-time.Second).UnixNano())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dump) < 44 || !bytes.Equal(dump[44:], pcm) {
+		t.Fatal("dumped PCM differs from gRPC request")
 	}
 }
 
@@ -613,5 +633,46 @@ func TestAdaptiveUsesServerDecisionBelowPreviousThreshold(t *testing.T) {
 	ev, err := adaptiveNext(t, s)
 	if err != nil || !ev.IsInterruption {
 		t.Fatalf("server decision overridden: %+v %v", ev, err)
+	}
+}
+
+func TestAdaptiveDelayedVADOnsetSelectsExactNativeSamples(t *testing.T) {
+	requests := make(chan []byte, 1)
+	s, now := adaptiveTestStream(t, func(ctx context.Context, req *spec.BargeInRequest, opts ...grpc.CallOption) (*spec.BargeInResponse, error) {
+		requests <- req.Pcm
+		return adaptiveOK(ctx, req, opts...)
+	})
+	raw := bargeFrame(0, 75000)
+	raw.SampleRate = 24000
+	push := func(first, last int) {
+		frame := *raw
+		frame.Data = raw.Data[2*first : 2*last]
+		frame.SamplesPerChannel = uint32(last - first)
+		if err := s.PushFrame(&frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push(0, 48000)
+	if err := s.StartAgentSpeech(); err != nil {
+		t.Fatal(err)
+	}
+	// 210 ms passed after the onset, but no further PCM has arrived.
+	if err := s.StartOverlapAtSample(now.Add(-210*time.Millisecond), vad.SpeechOnset{Index: 48000, Rate: 24000}); err != nil {
+		t.Fatal(err)
+	}
+	push(48000, 75000)
+	if _, err := adaptiveNext(t, s); err != nil {
+		t.Fatal(err)
+	}
+	resampler, err := audio.NewStreamingResampler(24000, 16000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := resampler.Push(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(<-requests, ref.Data[2*16000:2*48000]) {
+		t.Fatal("Predict PCM differs from the onset-centered raw audio")
 	}
 }
