@@ -39,7 +39,7 @@ type Session struct {
 	preConnectReaders                     map[string]*preConnectReader
 	preConnectAudio                       chan PreConnectAudio
 	participants                          map[string]bool // protected by mu
-	departures                            chan string
+	departures                            chan ParticipantDeparture
 	departuresEnabled                     bool
 	holdSource, holdTrack                 uint64
 	holdClear                             *command
@@ -93,7 +93,7 @@ type Session struct {
 
 func newSession(ctx context.Context, capacity int) *Session {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan string, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphonePreConnect: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
+	return &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan ParticipantDeparture, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphonePreConnect: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
 }
 func (s *Session) Frames() <-chan Frame  { return s.frames }
 func (s *Session) Done() <-chan struct{} { return s.done }

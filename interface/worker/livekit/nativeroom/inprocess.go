@@ -16,6 +16,7 @@ import (
 	"github.com/cavos-io/rtp-agent/interface/worker"
 	native "github.com/cavos-io/rtp-agent/interface/worker/livekit/nativeinprocess"
 	"github.com/cavos-io/rtp-agent/library/logger"
+	"github.com/livekit/protocol/livekit"
 )
 
 var processOwner struct {
@@ -112,15 +113,7 @@ func launchWithRuntime(ctx context.Context, cfg Config, consume func(context.Con
 	c := &client{ctx: run, cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}), cleanup: Cleanup{Mode: "inprocess", PID: os.Getpid()}}
 	c.callControl = s
 	c.publishDTMF = s.SendDTMF
-	departuresDone := make(chan struct{})
-	go func() {
-		defer close(departuresDone)
-		for identity := range s.ParticipantDepartures() {
-			if cfg.ParticipantDisconnected != nil {
-				cfg.ParticipantDisconnected(identity)
-			}
-		}
-	}()
+	departuresDone := startParticipantDepartures(s.ParticipantDepartures(), cfg)
 	c.startCaptions = func(session *agent.AgentSession, identity string) (func(context.Context) error, error) {
 		closeCaptions, err := startNativeCaptions(run, s, session, identity, cfg.Participant, cfg.TrackSID, cfg.captionOptions)
 		if err != nil {
@@ -291,6 +284,22 @@ func launchWithRuntime(ctx context.Context, cfg Config, consume func(context.Con
 		c.cleanup.CleanupMS = float64(time.Since(start)) / float64(time.Millisecond)
 	}()
 	return c, nil
+}
+
+func startParticipantDepartures(departures <-chan native.ParticipantDeparture, cfg Config) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for departure := range departures {
+			if cfg.ParticipantDisconnectedWithReason != nil {
+				// The FFI and LiveKit protocol enums use the same wire values.
+				cfg.ParticipantDisconnectedWithReason(departure.Identity, livekit.DisconnectReason(departure.Reason))
+			} else if cfg.ParticipantDisconnected != nil {
+				cfg.ParticipantDisconnected(departure.Identity)
+			}
+		}
+	}()
+	return done
 }
 
 // Only a closed operation with a verified normal lifecycle cause is expected.
