@@ -328,6 +328,8 @@ type simpleVADStream struct {
 	inputEnded                 bool
 	inputSampleRate            uint32
 	inputNumChannels           uint32
+	inputSamplesProcessed      int64
+	candidateStartSample       int64
 	samplesIndex               int
 	sampleIndexRemainder       float64
 	timestamp                  float64
@@ -473,6 +475,8 @@ func (s *simpleVADStream) PushFrame(frame *model.AudioFrame) error {
 }
 
 func (s *simpleVADStream) processFrame(frame *model.AudioFrame, duration float64) (*telemetry.VADMetrics, error) {
+	frameStart := s.inputSamplesProcessed
+	s.inputSamplesProcessed += int64(frame.SamplesPerChannel)
 	inferenceStart := time.Now()
 	probability, err := s.estimateProbability(frame)
 	if err != nil {
@@ -512,6 +516,9 @@ func (s *simpleVADStream) processFrame(frame *model.AudioFrame, duration float64
 	metrics := s.collectInferenceMetrics(inferenceDuration)
 
 	if probability >= s.options.Threshold || (s.speaking && probability > s.options.DeactivationThreshold) {
+		if s.accumulatedSpeechDuration == 0 {
+			s.candidateStartSample = frameStart
+		}
 		s.accumulatedSpeechDuration += duration
 		s.accumulatedSilenceDuration = 0
 
@@ -527,6 +534,7 @@ func (s *simpleVADStream) processFrame(frame *model.AudioFrame, duration float64
 				s.bufferedSpeechDuration = framesDuration(startFrames)
 				s.enqueueEvent(&VADEvent{
 					Type:           VADEventStartOfSpeech,
+					SpeechOnset:    &SpeechOnset{Index: s.candidateStartSample, Rate: frame.SampleRate},
 					SamplesIndex:   s.samplesIndex,
 					Timestamp:      s.timestamp,
 					SpeechDuration: s.speechDuration,

@@ -17,7 +17,15 @@ const (
 	VADEventEndOfSpeech   VADEventType = "end_of_speech"
 )
 
+// SpeechOnset identifies the first speech sample on the PCM timeline delivered to
+// this VAD stream. Index counts samples per channel from stream start at Rate Hz.
+type SpeechOnset struct {
+	Index int64
+	Rate  uint32
+}
+
 type VADEvent struct {
+	SpeechOnset           *SpeechOnset        `json:"-"`
 	Type                  VADEventType        `json:"type"`
 	SamplesIndex          int                 `json:"samples_index"`
 	Timestamp             float64             `json:"timestamp"`
