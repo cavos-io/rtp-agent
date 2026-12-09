@@ -237,15 +237,10 @@ func userSpeechStop(user *llm.ChatMessage) (float64, bool) {
 	return stopped, ok
 }
 
-func addTurnTimelineMetrics(metrics map[string]any, genData *LLMGenerationData, ttsGen *TTSGenerationData) {
-	if genData == nil || genData.StartedAt.IsZero() {
+func addLLMNodeTTFSMetric(metrics map[string]any, genData *LLMGenerationData, ttsGen *TTSGenerationData) {
+	if genData == nil || genData.StartedAt.IsZero() || ttsGen == nil || ttsGen.SynthesisStartedAt.IsZero() {
 		return
 	}
-	metrics["llm_started_at"] = timeToUnixSeconds(genData.StartedAt)
-	if ttsGen == nil || ttsGen.SynthesisStartedAt.IsZero() {
-		return
-	}
-	metrics["tts_synthesis_started_at"] = timeToUnixSeconds(ttsGen.SynthesisStartedAt)
 	if ttfs := ttsGen.SynthesisStartedAt.Sub(genData.StartedAt); ttfs >= 0 {
 		metrics["llm_node_ttfs"] = ttfs.Seconds()
 	}

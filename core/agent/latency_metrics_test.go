@@ -689,7 +689,7 @@ func TestLatencySTTFinalCorrectsDelayedStartReceipt(t *testing.T) {
 	})
 }
 
-func TestLatencyTurnTimelineSplitsSentenceWaitFromTTFB(t *testing.T) {
+func TestLatencyLLMNodeTTFSSplitsSentenceWaitFromTTFB(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		llmStart := time.Now()
 		input := make(chan string)
@@ -705,7 +705,7 @@ func TestLatencyTurnTimelineSplitsSentenceWaitFromTTFB(t *testing.T) {
 		}
 
 		metrics := map[string]any{}
-		addTurnTimelineMetrics(metrics, &LLMGenerationData{StartedAt: llmStart}, data)
+		addLLMNodeTTFSMetric(metrics, &LLMGenerationData{StartedAt: llmStart}, data)
 
 		if got, want := data.SynthesisStartedAt.Sub(llmStart), 200*time.Millisecond; got != want {
 			t.Fatalf("synthesis start = llm start + %v, want %v", got, want)
@@ -716,13 +716,13 @@ func TestLatencyTurnTimelineSplitsSentenceWaitFromTTFB(t *testing.T) {
 		if got := metrics["llm_node_ttfs"]; got != 0.2 {
 			t.Fatalf("llm_node_ttfs = %v, want 0.2", got)
 		}
-		if metrics["llm_started_at"] != timeToUnixSeconds(llmStart) || metrics["tts_synthesis_started_at"] != timeToUnixSeconds(data.SynthesisStartedAt) {
-			t.Fatalf("timeline = %#v, want absolute llm and synthesis start", metrics)
+		if len(metrics) != 1 {
+			t.Fatalf("metrics = %#v, want only llm_node_ttfs", metrics)
 		}
 	})
 }
 
-func TestLatencyTurnTimelineUsesStreamAdapterSynthesisStart(t *testing.T) {
+func TestLatencyLLMNodeTTFSUsesStreamAdapterSynthesisStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		input := make(chan string)
 		data, err := PerformTTSInference(context.Background(), &latencyChunkedTTS{}, input)
@@ -744,17 +744,17 @@ func TestLatencyTurnTimelineUsesStreamAdapterSynthesisStart(t *testing.T) {
 	})
 }
 
-func TestLatencyTurnTimelineOmitsWithoutAnchors(t *testing.T) {
+func TestLatencyLLMNodeTTFSOmitsWithoutAnchors(t *testing.T) {
 	metrics := map[string]any{}
-	addTurnTimelineMetrics(metrics, &LLMGenerationData{StartedAt: time.Now()}, &TTSGenerationData{})
-	if _, ok := metrics["llm_started_at"]; !ok {
-		t.Fatal("llm_started_at missing, want it whenever the LLM ran")
+	addLLMNodeTTFSMetric(metrics, &LLMGenerationData{StartedAt: time.Now()}, &TTSGenerationData{})
+	if _, ok := metrics["llm_started_at"]; ok {
+		t.Fatal("llm_started_at reported, want only llm_node_ttfs from the framework")
 	}
 	if _, ok := metrics["llm_node_ttfs"]; ok {
 		t.Fatal("llm_node_ttfs reported without a synthesis anchor, want it absent like upstream")
 	}
 	empty := map[string]any{}
-	addTurnTimelineMetrics(empty, nil, nil)
+	addLLMNodeTTFSMetric(empty, nil, nil)
 	if len(empty) != 0 {
 		t.Fatalf("metrics = %#v, want nothing without generation data", empty)
 	}
