@@ -4202,7 +4202,7 @@ func (a *AgentActivity) commitUserMessage(msg *llm.ChatMessage) {
 
 func stampUserSpeechStart(chatCtx *llm.ChatContext, msg *llm.ChatMessage) {
 	started, ok := msg.Metrics["started_speaking_at"].(float64)
-	if !ok || started <= 0 || math.IsInf(started, 0) {
+	if !ok || !(started > 0) || math.IsInf(started, 0) {
 		return
 	}
 	at := unixSecondsToTime(started)

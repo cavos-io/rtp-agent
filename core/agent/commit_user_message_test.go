@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -74,19 +76,30 @@ func TestCommitUserMessageKeepsCommitTimeForUnusableSpeechStart(t *testing.T) {
 		"after commit":     {"started_speaking_at": timeToUnixSeconds(committedAt.Add(time.Second))},
 		"before last user": {"started_speaking_at": timeToUnixSeconds(previousUserAt.Add(-time.Second))},
 		"wrong type":       {"started_speaking_at": "soon"},
+		"nan":              {"started_speaking_at": math.NaN()},
+		"positive inf":     {"started_speaking_at": math.Inf(1)},
+		"negative inf":     {"started_speaking_at": math.Inf(-1)},
+		"negative":         {"started_speaking_at": -1.0},
 	}
-	for name, metrics := range cases {
-		t.Run(name, func(t *testing.T) {
-			agent := NewAgent("test")
-			activity := NewAgentActivity(agent, NewAgentSession(agent, nil, AgentSessionOptions{}))
-			agent.ChatCtx.Append(&llm.ChatMessage{Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "earlier"}}, CreatedAt: previousUserAt})
-			user := &llm.ChatMessage{Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "later"}}, CreatedAt: committedAt, Metrics: metrics}
-
-			activity.commitUserMessage(user)
-
-			if !user.CreatedAt.Equal(committedAt) {
-				t.Fatalf("CreatedAt = %v, want commit time %v", user.CreatedAt, committedAt)
+	for _, firstTurn := range []bool{false, true} {
+		for name, metrics := range cases {
+			if firstTurn && name == "before last user" {
+				continue
 			}
-		})
+			t.Run(fmt.Sprintf("%s/first turn %t", name, firstTurn), func(t *testing.T) {
+				agent := NewAgent("test")
+				activity := NewAgentActivity(agent, NewAgentSession(agent, nil, AgentSessionOptions{}))
+				if !firstTurn {
+					agent.ChatCtx.Append(&llm.ChatMessage{Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "earlier"}}, CreatedAt: previousUserAt})
+				}
+				user := &llm.ChatMessage{Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "later"}}, CreatedAt: committedAt, Metrics: metrics}
+
+				activity.commitUserMessage(user)
+
+				if !user.CreatedAt.Equal(committedAt) {
+					t.Fatalf("CreatedAt = %v, want commit time %v", user.CreatedAt, committedAt)
+				}
+			})
+		}
 	}
 }
