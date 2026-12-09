@@ -154,6 +154,9 @@ type AgentActivity struct {
 
 	interimCommittedTurn bool
 	committedSpeechSeq   uint64
+	lateFinalPendingSeq  uint64
+	lateFinalQueue       []*llm.ChatMessage
+	lateFinalMu          sync.Mutex
 
 	providerUnsubscribes []func()
 	registeredTools      []llm.Tool
@@ -2400,9 +2403,24 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		return
 	}
 	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+		msg := &llm.ChatMessage{
+			Role:                 llm.ChatRoleUser,
+			Content:              []llm.ChatContent{{Text: transcript}},
+			TranscriptConfidence: &confidence,
+			CreatedAt:            time.Now(),
+			TranscriptOnly:       true,
+		}
+		queued := a.lateFinalPendingSeq == speechSeq
+		if queued {
+			a.lateFinalQueue = append(a.lateFinalQueue, msg)
+		}
 		a.userTurnMu.Unlock()
 		a.Session.Logger().Infow("storing late final transcript for already-committed turn", "transcript", transcript)
-		a.storeLateFinalTranscript(transcript, confidence)
+		if !queued {
+			a.lateFinalMu.Lock()
+			a.commitUserMessage(msg)
+			a.lateFinalMu.Unlock()
+		}
 		return
 	}
 
@@ -4192,18 +4210,21 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
-func (a *AgentActivity) storeLateFinalTranscript(transcript string, confidence float64) {
-	msg := &llm.ChatMessage{
-		Role:                 llm.ChatRoleUser,
-		Content:              []llm.ChatContent{{Text: transcript}},
-		TranscriptConfidence: &confidence,
-		CreatedAt:            time.Now(),
+func (a *AgentActivity) finishLateFinalCommit(speechSeq uint64, answered bool) {
+	a.lateFinalMu.Lock()
+	defer a.lateFinalMu.Unlock()
+	a.userTurnMu.Lock()
+	var queued []*llm.ChatMessage
+	if a.lateFinalPendingSeq == speechSeq {
+		queued, a.lateFinalQueue, a.lateFinalPendingSeq = a.lateFinalQueue, nil, 0
 	}
-	go func() {
-		a.userTurnCompletionMu.Lock()
-		defer a.userTurnCompletionMu.Unlock()
+	if !answered && a.committedSpeechSeq == speechSeq {
+		a.committedSpeechSeq = 0
+	}
+	a.userTurnMu.Unlock()
+	for _, msg := range queued {
 		a.commitUserMessage(msg)
-	}()
+	}
 }
 
 func (a *AgentActivity) clearPendingUserTurn() []sttTraceEvent {
@@ -4731,6 +4752,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			}
 			if vadTurn && !a.syntheticEOU {
 				a.committedSpeechSeq = turnSeq
+				a.lateFinalPendingSeq = turnSeq
 			}
 			if len(a.pendingSTTRequestIDs) > 0 {
 				info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
@@ -4750,7 +4772,9 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			return
 		}
 		a.eouMu.Unlock()
-		if _, err := a.completeUserTurn(a.ctx, info); err != nil {
+		handle, err := a.completeUserTurn(a.ctx, info)
+		a.finishLateFinalCommit(turnSeq, err == nil && (handle != nil || !a.hasLLMModel()))
+		if err != nil {
 			a.Session.Logger().Errorw("user turn completion failed", err)
 			return
 		}

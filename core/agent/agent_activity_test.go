@@ -7052,15 +7052,19 @@ func speakAndCommitTurn(t *testing.T, agent *turnCompletedAgent, activity *Agent
 	}
 }
 
-func userMessageTexts(agent *turnCompletedAgent) []string {
+func userMessageTexts(agent *Agent, llmVisible bool) []string {
 	mu := agent.chatContextMutex()
 	mu.Lock()
 	defer mu.Unlock()
-	var texts []string
 	if agent.ChatCtx == nil {
 		return nil
 	}
-	for _, msg := range agent.ChatCtx.Messages() {
+	chatCtx := agent.ChatCtx
+	if llmVisible {
+		chatCtx = excludeTranscriptOnlyItems(chatCtx)
+	}
+	var texts []string
+	for _, msg := range chatCtx.Messages() {
 		if msg.Role == llm.ChatRoleUser {
 			texts = append(texts, msg.TextContent())
 		}
@@ -7070,7 +7074,7 @@ func userMessageTexts(agent *turnCompletedAgent) []string {
 
 func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(t *testing.T) {
 	agent, activity := newLateFinalTestActivity(t)
-	speakAndCommitTurn(t, agent, activity, "halo")
+	speakAndCommitTurn(t, agent, activity, "belum")
 
 	reply := NewSpeechHandle(true, DefaultInputDetails())
 	activity.queueMu.Lock()
@@ -7078,8 +7082,8 @@ func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(
 	activity.queueMu.Unlock()
 	defer reply.MarkDone()
 
-	activity.OnInterimTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya", Confidence: 0.9}}})
-	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "saya mau tanya tagihan", Confidence: 0.9}}})
+	activity.OnInterimTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bay", Confidence: 0.9}}})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bayar", Confidence: 0.9}}})
 
 	select {
 	case msg := <-agent.turns:
@@ -7089,7 +7093,10 @@ func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(
 	if reply.IsInterrupted() {
 		t.Fatal("late transcript with no new speech interrupted the in-flight reply")
 	}
-	waitForUserMessages(t, agent, "halo", "saya mau tanya tagihan")
+	waitForUserMessages(t, agent.Agent, "belum", "belum bayar")
+	if got := userMessageTexts(agent.Agent, true); !slices.Equal(got, []string{"belum"}) {
+		t.Fatalf("LLM-visible user messages = %q, want late final kept transcript-only", got)
+	}
 	activity.userTurnMu.Lock()
 	pending, interim := activity.pendingUserTranscriptPresent, activity.pendingInterimTranscript
 	activity.userTurnMu.Unlock()
@@ -7098,11 +7105,86 @@ func TestAgentActivityLateFinalAfterCommittedTurnIsStoredWithoutRestartingReply(
 	}
 }
 
-func waitForUserMessages(t *testing.T, agent *turnCompletedAgent, want ...string) {
+type lateFinalBlockingAgent struct {
+	*Agent
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (a *lateFinalBlockingAgent) OnUserTurnCompleted(ctx context.Context, chatCtx *llm.ChatContext, newMsg *llm.ChatMessage) error {
+	a.entered <- struct{}{}
+	<-a.release
+	return nil
+}
+
+func TestAgentActivityLateFinalDuringTurnCompletionIsStoredAfterTurnMessage(t *testing.T) {
+	agent := &lateFinalBlockingAgent{Agent: NewAgent("test"), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	agent.TurnDetection = TurnDetectionModeVAD
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01})
+	activity := NewAgentActivity(agent, session)
+	t.Cleanup(activity.Stop)
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum", Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	select {
+	case <-agent.entered:
+	case <-time.After(time.Second):
+		t.Fatal("turn completion did not start")
+	}
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bayar", Confidence: 0.9}}})
+	if got := userMessageTexts(agent.Agent, false); len(got) != 0 {
+		t.Fatalf("user messages = %q before the turn message, want late final queued", got)
+	}
+	close(agent.release)
+	waitForUserMessages(t, agent.Agent, "belum", "belum bayar")
+}
+
+func TestAgentActivityLateFinalAfterUnansweredTurnIsAnswered(t *testing.T) {
+	agent, activity := newLateFinalTestActivity(t)
+	agent.LLM = &fakeGenerationLLM{stream: &fakeGenerationLLMStream{}}
+	busy := NewSpeechHandle(false, DefaultInputDetails())
+	activity.queueMu.Lock()
+	activity.currentSpeech = busy
+	activity.queueMu.Unlock()
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum", Confidence: 0.9}}})
+	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
+	deadline := time.Now().Add(time.Second)
+	for {
+		activity.userTurnMu.Lock()
+		done := !activity.pendingUserTranscriptPresent && activity.lateFinalPendingSeq == 0
+		activity.userTurnMu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("skipped turn did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	busy.MarkDone()
+
+	activity.OnFinalTranscript(&stt.SpeechEvent{Alternatives: []stt.SpeechData{{Text: "belum bayar", Confidence: 0.9}}})
+	select {
+	case msg := <-agent.turns:
+		if msg.TextContent() != "belum bayar" {
+			t.Fatalf("turn message text = %q, want late final answered", msg.TextContent())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("late final after a turn that got no reply was not answered")
+	}
+}
+
+func waitForUserMessages(t *testing.T, agent *Agent, want ...string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
-		texts := userMessageTexts(agent)
+		texts := userMessageTexts(agent, false)
 		if slices.Equal(texts, want) {
 			return
 		}
@@ -7127,7 +7209,10 @@ func TestAgentActivityHeldLateFinalReplayedAfterReplyIsStoredWithoutNewReply(t *
 		t.Fatalf("held late final opened a new turn after the reply: %q", msg.TextContent())
 	case <-time.After(150 * time.Millisecond):
 	}
-	waitForUserMessages(t, agent, "halo", "halo apa kabar")
+	waitForUserMessages(t, agent.Agent, "halo", "halo apa kabar")
+	if got := userMessageTexts(agent.Agent, true); !slices.Equal(got, []string{"halo"}) {
+		t.Fatalf("LLM-visible user messages = %q, want held late final kept transcript-only", got)
+	}
 }
 
 func TestAgentActivityFinalAfterSyntheticEndOfSpeechIsAnswered(t *testing.T) {
