@@ -4,10 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
 	"google.golang.org/protobuf/proto"
-	"sort"
 )
+
+// ParticipantDeparture reports a remote participant leaving the native room.
+type ParticipantDeparture struct {
+	Identity string
+	Reason   pb.DisconnectReason
+}
 
 // ConnectMicrophoneCall enables bounded participant-departure delivery as well as recording.
 // The caller must drain ParticipantDepartures until the session closes.
@@ -37,14 +44,17 @@ func (s *Session) observeParticipant(id string, present bool) {
 		delete(s.participants, id)
 	}
 }
-func (s *Session) ParticipantDepartures() <-chan string { return s.departures }
-func (s *Session) departParticipant(id string) error {
-	s.observeParticipant(id, false)
+
+// ParticipantDepartures delivers departures until the session closes.
+func (s *Session) ParticipantDepartures() <-chan ParticipantDeparture { return s.departures }
+
+func (s *Session) departParticipant(departure ParticipantDeparture) error {
+	s.observeParticipant(departure.Identity, false)
 	if !s.departuresEnabled {
 		return nil
 	}
 	select {
-	case s.departures <- id:
+	case s.departures <- departure:
 		return nil
 	default:
 		return ErrBackpressure

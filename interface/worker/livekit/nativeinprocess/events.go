@@ -4,13 +4,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	pb "github.com/cavos-io/rtp-agent/interface/worker/livekit/ffipb"
 	"google.golang.org/protobuf/proto"
 )
 
+func decodeEvent(data []byte, ev *pb.FfiEvent) error {
+	if err := proto.Unmarshal(data, ev); err != nil {
+		departure := ev.GetRoomEvent().GetParticipantDisconnected()
+		if departure == nil || departure.DisconnectReason != nil {
+			return err
+		}
+		// A partial decode accepts absent required fields but still rejects malformed wire data.
+		if err := (proto.UnmarshalOptions{AllowPartial: true}).Unmarshal(data, ev); err != nil {
+			return err
+		}
+	}
+	if departure := ev.GetRoomEvent().GetParticipantDisconnected(); departure != nil {
+		if departure.DisconnectReason == nil {
+			departure.DisconnectReason = pb.DisconnectReason_UNKNOWN_REASON.Enum()
+		}
+		return proto.CheckInitialized(ev)
+	}
+	return nil
+}
+
 func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 	ev := new(pb.FfiEvent)
-	if err = proto.Unmarshal(raw.data, ev); err != nil {
+	if err = decodeEvent(raw.data, ev); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, r.release(ev)) }()
@@ -157,7 +178,8 @@ func (r *Runtime) dispatch(raw callbackEvent) (err error) {
 			s.observeParticipant(p.GetInfo().GetInfo().GetIdentity(), true)
 		}
 		if p := event.GetParticipantDisconnected(); p != nil && !s.reconnecting {
-			if e := s.departParticipant(p.GetParticipantIdentity()); e != nil {
+			departure := ParticipantDeparture{Identity: p.GetParticipantIdentity(), Reason: p.GetDisconnectReason()}
+			if e := s.departParticipant(departure); e != nil {
 				return r.failSession(s, e)
 			}
 		}

@@ -16,21 +16,22 @@ func TestParticipantSnapshotAndDepartureIsolation(t *testing.T) {
 	if len(a.ParticipantIdentities()) != 2 || len(b.ParticipantIdentities()) != 0 {
 		t.Fatal("snapshot crossed rooms")
 	}
-	if err := a.departParticipant("caller"); err != nil {
+	departure := ParticipantDeparture{Identity: "caller", Reason: pb.DisconnectReason_CLIENT_INITIATED}
+	if err := a.departParticipant(departure); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-a.ParticipantDepartures(); got != "caller" {
+	if got := <-a.ParticipantDepartures(); got != departure {
 		t.Fatal(got)
 	}
 	if got := a.ParticipantIdentities(); len(got) != 1 || got[0] != "supervisor" {
 		t.Fatal(got)
 	}
 	for i := 0; i < cap(a.departures); i++ {
-		if err := a.departParticipant("other"); err != nil {
+		if err := a.departParticipant(ParticipantDeparture{Identity: "other"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := a.departParticipant("overflow"); !errors.Is(err, ErrBackpressure) {
+	if err := a.departParticipant(ParticipantDeparture{Identity: "overflow"}); !errors.Is(err, ErrBackpressure) {
 		t.Fatal(err)
 	}
 }

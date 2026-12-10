@@ -10,6 +10,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/agent"
 	model "github.com/cavos-io/rtp-agent/core/audio/model"
 	wl "github.com/cavos-io/rtp-agent/interface/worker/livekit"
+	"github.com/livekit/protocol/livekit"
 )
 
 var ErrSourceEnded = errors.New("native room source ended")
@@ -34,9 +35,12 @@ type client struct {
 }
 
 type Config struct {
-	// ParticipantDisconnected runs off the FFI owner, before source-ended job shutdown.
+	// ParticipantDisconnected is the fallback when ParticipantDisconnectedWithReason is nil.
+	// It follows the same scheduling and shutdown contract.
+	ParticipantDisconnected func(string)
+	// ParticipantDisconnectedWithReason runs off the FFI owner, before source-ended job shutdown.
 	// The callback must return promptly and must not synchronously close this room.
-	ParticipantDisconnected           func(string)
+	ParticipantDisconnectedWithReason func(string, livekit.DisconnectReason)
 	captionOptions                    wl.RoomOptions
 	recordAux                         func(string, *model.AudioFrame)
 	Binary, Library                   string
