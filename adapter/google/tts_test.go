@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestNewGoogleTTSRejectsMissingCredentialsFile(t *testing.T) {
@@ -3113,4 +3114,46 @@ func (d *fakeGoogleTTSAudioStreamDecoder) Close() error {
 		return d.secondCloseErr
 	}
 	return d.closeErr
+}
+
+func TestGoogleTTSStreamMergesStreamingConfig(t *testing.T) {
+	client := &fakeGoogleTTSClient{stream: &fakeGoogleTTSStream{}}
+	extra := &texttospeech.StreamingSynthesizeConfig{
+		Voice: &texttospeech.VoiceSelectionParams{SsmlGender: texttospeech.SsmlVoiceGender_FEMALE},
+		StreamingAudioConfig: &texttospeech.StreamingAudioConfig{
+			AudioEncoding: texttospeech.AudioEncoding_MULAW, SampleRateHertz: 8000, SpeakingRate: 1.4,
+		},
+		AdvancedVoiceOptions: &texttospeech.AdvancedVoiceOptions{LowLatencyJourneySynthesis: proto.Bool(true)},
+	}
+	provider := newGoogleTTSWithClient(client,
+		WithGoogleTTSVoice("id-ID-Chirp3-HD-Charon"),
+		WithGoogleTTSSpeakingRate(1.1),
+		WithGoogleTTSStreamingConfig(extra),
+	)
+	stream, err := provider.Stream(context.Background())
+	if err != nil {
+		t.Fatalf("Stream returned error: %v", err)
+	}
+	defer stream.Close()
+	if err := stream.PushText("halo"); err != nil {
+		t.Fatalf("PushText returned error: %v", err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush returned error: %v", err)
+	}
+
+	config := client.stream.sent[0].GetStreamingConfig()
+	audio := config.GetStreamingAudioConfig()
+	if !config.GetAdvancedVoiceOptions().GetLowLatencyJourneySynthesis() || audio.GetSpeakingRate() != 1.4 {
+		t.Fatalf("config = %v, want extra fields applied", config)
+	}
+	if config.GetVoice().GetName() != "id-ID-Chirp3-HD-Charon" || config.GetVoice().GetSsmlGender() != texttospeech.SsmlVoiceGender_FEMALE {
+		t.Fatalf("voice = %v, want configured voice with extra field", config.GetVoice())
+	}
+	if audio.GetAudioEncoding() != texttospeech.AudioEncoding_PCM || audio.GetSampleRateHertz() != 24000 {
+		t.Fatalf("audio = %v, want output format unchanged", audio)
+	}
+	if provider.voice.GetSsmlGender() == texttospeech.SsmlVoiceGender_FEMALE || extra.GetStreamingAudioConfig().GetSampleRateHertz() != 8000 {
+		t.Fatal("merge changed shared configuration")
+	}
 }

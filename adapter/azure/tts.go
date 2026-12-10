@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +32,8 @@ const (
 	azureSpeechEndpointEnv      = "AZURE_SPEECH_ENDPOINT"
 	azureTTSRequestTimeout      = 30 * time.Second
 )
+
+var azureTTSXMLName = regexp.MustCompile(`^[A-Za-z_][\w.-]*(:[A-Za-z_][\w.-]*)?$`)
 
 var azureTTSSampleFormats = map[int]string{
 	8000:  "raw-8khz-16bit-mono-pcm",
@@ -53,6 +59,7 @@ type TTS struct {
 	styleSet       bool
 	lexiconURI     string
 	lexiconURISet  bool
+	elements       []AzureTTSElement
 	httpClient     *http.Client
 	mu             sync.Mutex
 	streams        map[*azureTTSChunkedStream]struct{}
@@ -68,6 +75,11 @@ type AzureTTSProsody struct {
 type AzureTTSStyle struct {
 	Style  string
 	Degree float64
+}
+
+type AzureTTSElement struct {
+	Name       string
+	Attributes map[string]string
 }
 
 type TTSOption func(*TTS)
@@ -104,6 +116,12 @@ func WithAzureTTSLexiconURI(lexiconURI string) TTSOption {
 	return func(t *TTS) {
 		t.lexiconURI = lexiconURI
 		t.lexiconURISet = true
+	}
+}
+
+func WithAzureTTSElements(elements []AzureTTSElement) TTSOption {
+	return func(t *TTS) {
+		t.elements = slices.Clone(elements)
 	}
 }
 
@@ -204,6 +222,7 @@ func (t *TTS) UpdateOptions(voice string, language string, opts ...TTSOption) er
 		styleSet:       t.styleSet,
 		lexiconURI:     t.lexiconURI,
 		lexiconURISet:  t.lexiconURISet,
+		elements:       t.elements,
 		httpClient:     t.httpClient,
 	}
 	if voice != "" {
@@ -241,6 +260,7 @@ func (t *TTS) UpdateOptions(voice string, language string, opts ...TTSOption) er
 	t.styleSet = next.styleSet
 	t.lexiconURI = next.lexiconURI
 	t.lexiconURISet = next.lexiconURISet
+	t.elements = next.elements
 	t.httpClient = next.httpClient
 	return nil
 }
@@ -398,6 +418,16 @@ func validateAzureTTSVoiceControls(t *TTS) error {
 	if t.prosody.Pitch != "" && !azureTTSAllowed(t.prosody.Pitch, "x-low", "low", "medium", "high", "x-high") {
 		return fmt.Errorf("prosody pitch must be one of 'x-low', 'low', 'medium', 'high', 'x-high'")
 	}
+	for _, element := range t.elements {
+		if !azureTTSXMLName.MatchString(element.Name) {
+			return fmt.Errorf("invalid SSML element name %q", element.Name)
+		}
+		for name := range element.Attributes {
+			if !azureTTSXMLName.MatchString(name) {
+				return fmt.Errorf("invalid SSML attribute name %q on %s", name, element.Name)
+			}
+		}
+	}
 	return nil
 }
 
@@ -416,6 +446,13 @@ func buildAzureTTSSSML(t *TTS, language string, text string) string {
 	b.WriteString(fmt.Sprintf(`<voice name="%s">`, t.voice))
 	if t.lexiconURISet {
 		b.WriteString(fmt.Sprintf(`<lexicon uri="%s"/>`, t.lexiconURI))
+	}
+	for _, element := range t.elements {
+		b.WriteString("<" + element.Name)
+		for _, name := range slices.Sorted(maps.Keys(element.Attributes)) {
+			b.WriteString(fmt.Sprintf(` %s="%s"`, name, html.EscapeString(element.Attributes[name])))
+		}
+		b.WriteString(">")
 	}
 	if t.styleSet {
 		b.WriteString(fmt.Sprintf(`<mstts:express-as style="%s"`, t.style.Style))
@@ -443,6 +480,9 @@ func buildAzureTTSSSML(t *TTS, language string, text string) string {
 	}
 	if t.styleSet {
 		b.WriteString("</mstts:express-as>")
+	}
+	for _, element := range slices.Backward(t.elements) {
+		b.WriteString("</" + element.Name + ">")
 	}
 	b.WriteString("</voice></speak>")
 	return b.String()

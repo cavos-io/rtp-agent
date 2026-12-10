@@ -6817,3 +6817,63 @@ func TestElevenLabsDialoguePrewarmBacksOffWhenSocketClosesImmediately(t *testing
 		t.Fatalf("prewarm handshakes in 400ms = %d, want backoff instead of an immediate reconnect loop", got)
 	}
 }
+
+func TestElevenLabsVoiceParametersReachEveryRequest(t *testing.T) {
+	settings := WithElevenLabsVoiceSettings(ElevenLabsVoiceSettings{Stability: 0.5, SimilarityBoost: 0.75})
+	parameters := WithElevenLabsVoiceParameters(map[string]any{"stability": 0.2, "future_key": map[string]any{"level": 3}})
+	for _, tc := range []struct {
+		name    string
+		model   string
+		restKey string
+		opts    []TTSOption
+		want    string
+	}{
+		{"regular", "eleven_turbo_v2_5", "voice_settings", []TTSOption{parameters, settings}, `{"stability": 0.2, "similarity_boost": 0.75, "future_key": {"level": 3}}`},
+		{"regular without voice settings", "eleven_turbo_v2_5", "voice_settings", []TTSOption{parameters}, `{"stability": 0.2, "future_key": {"level": 3}}`},
+		{"dialogue", "eleven_v4_turbo", "settings", []TTSOption{settings, parameters}, `{"stability": 0.2, "future_key": {"level": 3}}`},
+		{"dialogue without voice settings", "eleven_v4_turbo", "settings", []TTSOption{WithElevenLabsVoiceParameters(map[string]any{"clone_strength": 0.7})}, `{"clone_strength": 0.7}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newElevenLabsDialogueTestServer(t)
+			provider, err := NewTTS("test-key", "voice-1", tc.model, append([]TTSOption{WithElevenLabsBaseURL(srv.baseURL())}, tc.opts...)...)
+			if err != nil {
+				t.Fatalf("NewTTS() error = %v", err)
+			}
+			defer provider.Close()
+
+			_, body := buildElevenLabsSynthesizeRequest(provider, "hello")
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			rest, _ := payload[tc.restKey].(map[string]any)
+			assertElevenLabsJSONEqual(t, rest, tc.want)
+
+			stream, err := provider.Stream(context.Background())
+			if err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+			defer stream.Close()
+			if err := stream.PushText("Hello there. "); err != nil {
+				t.Fatalf("PushText() error = %v", err)
+			}
+			if err := stream.Flush(); err != nil {
+				t.Fatalf("Flush() error = %v", err)
+			}
+			init, _ := readElevenLabsTTSStreamMessage(t, srv.messages)["voice_settings"].(map[string]any)
+			assertElevenLabsJSONEqual(t, init, tc.want)
+		})
+	}
+}
+
+func TestElevenLabsVoiceParametersChangeConnectionKey(t *testing.T) {
+	provider, err := NewTTS("test-key", "voice-1", "eleven_v4_turbo", WithElevenLabsVoiceParameters(map[string]any{"clone_strength": 0.7}))
+	if err != nil {
+		t.Fatalf("NewTTS() error = %v", err)
+	}
+	before := provider.connectionKey()
+	provider.UpdateOptions(WithElevenLabsVoiceParameters(map[string]any{"clone_strength": 0.3}))
+	if provider.connectionKey() == before {
+		t.Fatal("connection key unchanged after voice parameters update")
+	}
+}

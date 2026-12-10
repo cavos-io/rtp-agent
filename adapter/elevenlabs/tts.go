@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -206,6 +207,7 @@ type TTS struct {
 	enableSSMLParsing              bool
 	chunkLengthSchedule            []int
 	voiceSettings                  *ElevenLabsVoiceSettings
+	voiceParameters                map[string]any
 	streamingLatency               *int
 	inactivityTimeout              int
 	enableLogging                  bool
@@ -303,6 +305,13 @@ func WithElevenLabsVoiceSettings(settings ElevenLabsVoiceSettings) TTSOption {
 	return func(t *TTS) {
 		copied := settings
 		t.voiceSettings = &copied
+		t.streamConnectionRefresh = true
+	}
+}
+
+func WithElevenLabsVoiceParameters(parameters map[string]any) TTSOption {
+	return func(t *TTS) {
+		t.voiceParameters = maps.Clone(parameters)
 		t.streamConnectionRefresh = true
 	}
 }
@@ -571,6 +580,7 @@ type elevenLabsTTSConnectionKey struct {
 	languageTextNormalization string
 	preferredAlignment        string
 	voiceSettings             string
+	voiceParameters           string
 	dictionaries              string
 	chunkSchedule             string
 }
@@ -601,6 +611,7 @@ func (t *TTS) connectionKey() elevenLabsTTSConnectionKey {
 		languageTextNormalization: languageTextNormalization,
 		preferredAlignment:        t.preferredAlignment,
 		voiceSettings:             fmt.Sprintf("%#v", t.voiceSettings),
+		voiceParameters:           fmt.Sprint(t.voiceParameters),
 		dictionaries:              fmt.Sprintf("%#v", t.pronunciationDictionaries),
 		chunkSchedule:             fmt.Sprint(t.chunkLengthSchedule),
 	}
@@ -690,8 +701,8 @@ func buildElevenLabsSynthesizeRequest(t *TTS, text string) (string, []byte) {
 		"voice_settings":           nil,
 		"apply_text_normalization": t.applyTextNormalization,
 	}
-	if t.voiceSettings != nil {
-		body["voice_settings"] = elevenLabsVoiceSettingsPayload(t.voiceSettings)
+	if settings := mergeElevenLabsVoiceParameters(elevenLabsVoiceSettingsPayload(t.voiceSettings), t.voiceParameters); settings != nil {
+		body["voice_settings"] = settings
 	}
 	if t.language != "" {
 		body["language_code"] = t.language
@@ -710,7 +721,7 @@ func buildElevenLabsDialogueSynthesizeRequest(t *TTS, text string) (string, []by
 		"model_id":                 t.modelID,
 		"apply_text_normalization": t.applyTextNormalization,
 	}
-	if settings := elevenLabsDialogueVoiceSettingsPayload(t.voiceSettings); settings != nil {
+	if settings := mergeElevenLabsVoiceParameters(elevenLabsDialogueVoiceSettingsPayload(t.voiceSettings), t.voiceParameters); settings != nil {
 		body["settings"] = settings
 	}
 	if language := elevenLabsBaseLanguage(t.language); language != "" {
@@ -1126,6 +1137,7 @@ func (t *TTS) Stream(ctx context.Context) (tts.SynthesizeStream, error) {
 		contextID:                 contextID,
 		chunkLengthSchedule:       append([]int(nil), t.chunkLengthSchedule...),
 		voiceSettings:             cloneElevenLabsVoiceSettings(t.voiceSettings),
+		voiceParameters:           t.voiceParameters,
 		pronunciationDictionaries: append([]ElevenLabsPronunciationDictionaryLocator(nil), t.pronunciationDictionaries...),
 		enableSSMLParsing:         t.enableSSMLParsing,
 		preferredAlignment:        elevenLabsPreferredAlignment(t.language, t.preferredAlignment),
@@ -1268,6 +1280,7 @@ type elevenLabsStream struct {
 	initSent                  bool
 	chunkLengthSchedule       []int
 	voiceSettings             *ElevenLabsVoiceSettings
+	voiceParameters           map[string]any
 	pronunciationDictionaries []ElevenLabsPronunciationDictionaryLocator
 	enableSSMLParsing         bool
 	preferredAlignment        string
@@ -2605,12 +2618,12 @@ func elevenLabsPronunciationDictionaryLocatorsPayload(dictionaries []ElevenLabsP
 	return locators
 }
 
-func elevenLabsDialogueInitPayload(contextID string, voiceID string, settings *ElevenLabsVoiceSettings, dictionaries []ElevenLabsPronunciationDictionaryLocator) map[string]interface{} {
+func elevenLabsDialogueInitPayload(contextID string, voiceID string, voiceSettings map[string]interface{}, dictionaries []ElevenLabsPronunciationDictionaryLocator) map[string]interface{} {
 	payload := map[string]interface{}{
 		"context_id": contextID,
 		"voices":     []string{voiceID},
 	}
-	if voiceSettings := elevenLabsDialogueVoiceSettingsPayload(settings); voiceSettings != nil {
+	if voiceSettings != nil {
 		payload["voice_settings"] = voiceSettings
 	}
 	if len(dictionaries) > 0 {
@@ -2657,6 +2670,17 @@ func elevenLabsVoiceSettingsPayload(settings *ElevenLabsVoiceSettings) map[strin
 	return payload
 }
 
+func mergeElevenLabsVoiceParameters(settings map[string]interface{}, parameters map[string]any) map[string]interface{} {
+	if len(parameters) == 0 {
+		return settings
+	}
+	if settings == nil {
+		return parameters
+	}
+	maps.Copy(settings, parameters)
+	return settings
+}
+
 func cloneElevenLabsVoiceSettings(settings *ElevenLabsVoiceSettings) *ElevenLabsVoiceSettings {
 	if settings == nil {
 		return nil
@@ -2698,9 +2722,9 @@ func (s *elevenLabsStream) sendInitLocked() error {
 	if err := s.waitConnectionLocked(); err != nil {
 		return err
 	}
-	initPayload := elevenLabsInitPayload(s.contextID, elevenLabsVoiceSettingsPayload(s.voiceSettings), s.chunkLengthSchedule, s.pronunciationDictionaries)
+	initPayload := elevenLabsInitPayload(s.contextID, mergeElevenLabsVoiceParameters(elevenLabsVoiceSettingsPayload(s.voiceSettings), s.voiceParameters), s.chunkLengthSchedule, s.pronunciationDictionaries)
 	if s.dialogue {
-		initPayload = elevenLabsDialogueInitPayload(s.contextID, s.voiceID, s.voiceSettings, s.pronunciationDictionaries)
+		initPayload = elevenLabsDialogueInitPayload(s.contextID, s.voiceID, mergeElevenLabsVoiceParameters(elevenLabsDialogueVoiceSettingsPayload(s.voiceSettings), s.voiceParameters), s.pronunciationDictionaries)
 	}
 	if err := s.writeJSONLocked(initPayload); err != nil {
 		s.closeAfterWriteFailureLocked()
