@@ -112,6 +112,7 @@ type EndOfTurnInfo struct {
 	sttRequestIDs        []string
 	sttEvents            []sttTraceEvent
 	manualCommit         bool
+	lateFinals           *lateFinalTurn
 }
 
 // AgentActivity handles the internal event loops, I/O processing, and
@@ -153,6 +154,9 @@ type AgentActivity struct {
 	userTurnSeq                  uint64
 
 	interimCommittedTurn bool
+	committedSpeechSeq   uint64
+	lateFinalPendingSeq  uint64
+	lateFinalQueue       []queuedLateFinal
 
 	providerUnsubscribes []func()
 	registeredTools      []llm.Tool
@@ -2283,7 +2287,12 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 		a.Session.Logger().Debugw("dropping stale interim transcript before agent speech end", "transcript", transcript)
 		return
 	}
+	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
+	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+		a.userTurnMu.Unlock()
+		return
+	}
 	preflightTranscript := ""
 	preflightConfidence := 0.0
 	if ev != nil && ev.Type == stt.SpeechEventPreflightTranscript && transcript != "" {
@@ -2385,11 +2394,31 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		finalTranscriptAt = time.Now()
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
+	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
 	if a.interimCommittedTurn {
 		a.userTurnMu.Unlock()
 		// The interim fallback already answered this speech epoch.
 		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
+		return
+	}
+	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+		msg := &llm.ChatMessage{
+			Role:                 llm.ChatRoleUser,
+			Content:              []llm.ChatContent{{Text: transcript}},
+			TranscriptConfidence: &confidence,
+			CreatedAt:            time.Now(),
+			TranscriptOnly:       true,
+		}
+		queued := a.lateFinalPendingSeq == speechSeq
+		if queued {
+			a.lateFinalQueue = append(a.lateFinalQueue, queuedLateFinal{speechSeq: speechSeq, ev: cloneSpeechEvent(ev), msg: msg})
+		}
+		a.userTurnMu.Unlock()
+		a.Session.Logger().Infow("storing late final transcript for already-committed turn", "transcript", transcript)
+		if !queued {
+			a.commitUserMessage(msg)
+		}
 		return
 	}
 
@@ -3571,7 +3600,7 @@ func (a *AgentActivity) shouldIgnoreManualCommittedSTT(evType stt.SpeechEventTyp
 	return !activeHook
 }
 
-func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo) (*SpeechHandle, error) {
+func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo) (reply *SpeechHandle, completionErr error) {
 	if info.eouTrace != nil {
 		a.turnTelemetry.finish(info.eouTrace, "committed", time.Time{})
 	}
@@ -3581,6 +3610,12 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	turnSeq := a.nextUserTurnCompletionSeq()
 	a.userTurnCompletionMu.Lock()
 	defer a.userTurnCompletionMu.Unlock()
+	if info.lateFinals != nil {
+		defer func() {
+			answered := info.lateFinals.stopped || completionErr == nil && (reply != nil || !a.hasLLMModel())
+			a.finishLateFinals(info.lateFinals, answered)
+		}()
+	}
 	if info.manualCommit {
 		info.eouTrace = a.beginEOUTrace(ctx, info, "manual")
 		a.turnTelemetry.finish(info.eouTrace, "committed", time.Time{})
@@ -3746,6 +3781,9 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 	if err != nil {
 		var stopResponse llm.StopResponse
 		if errors.As(err, &stopResponse) {
+			if info.lateFinals != nil {
+				info.lateFinals.stopped = true
+			}
 			a.cancelPreemptiveGeneration()
 			return nil, nil
 		}
@@ -4179,6 +4217,52 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 	})
 }
 
+type queuedLateFinal struct {
+	speechSeq uint64
+	ev        *stt.SpeechEvent
+	msg       *llm.ChatMessage
+}
+
+type lateFinalTurn struct {
+	speechSeq uint64
+	stopped   bool
+	replay    []*stt.SpeechEvent
+}
+
+func (a *AgentActivity) finishLateFinals(turn *lateFinalTurn, answered bool) {
+	a.queueMu.Lock()
+	paused := a.schedulingPaused || a.schedulingDraining
+	a.queueMu.Unlock()
+	canReplay := !answered && !paused && a.ctx.Err() == nil && a.speechEpoch() == turn.speechSeq
+	for {
+		a.userTurnMu.Lock()
+		if !answered && a.committedSpeechSeq == turn.speechSeq {
+			a.committedSpeechSeq = 0
+		}
+		n := 0
+		for n < len(a.lateFinalQueue) && a.lateFinalQueue[n].speechSeq <= turn.speechSeq {
+			n++
+		}
+		if n == 0 {
+			if a.lateFinalPendingSeq == turn.speechSeq {
+				a.lateFinalPendingSeq = 0
+			}
+			a.userTurnMu.Unlock()
+			return
+		}
+		queued := a.lateFinalQueue[:n]
+		a.lateFinalQueue = a.lateFinalQueue[n:]
+		a.userTurnMu.Unlock()
+		for _, item := range queued {
+			if canReplay {
+				turn.replay = append(turn.replay, item.ev)
+			} else {
+				a.commitUserMessage(item.msg)
+			}
+		}
+	}
+}
+
 func (a *AgentActivity) clearPendingUserTurn() []sttTraceEvent {
 	a.sttFlushRequested.Store(false)
 	a.userTurnMu.Lock()
@@ -4471,7 +4555,8 @@ func (a *AgentActivity) sttPipeline() *PipelineAgent {
 func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 	var pipeline *PipelineAgent
 	var flushStream stt.RecognizeStream
-	if a.vadBasedTurnDetection() {
+	vadTurn := a.vadBasedTurnDetection()
+	if vadTurn {
 		pipeline = a.sttPipeline()
 		flushStream = pipeline.manualFlushStream()
 	}
@@ -4701,6 +4786,11 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			if info.FromInterimFallback {
 				a.interimCommittedTurn = true
 			}
+			if vadTurn && !a.syntheticEOU {
+				a.committedSpeechSeq = turnSeq
+				a.lateFinalPendingSeq = turnSeq
+				info.lateFinals = &lateFinalTurn{speechSeq: turnSeq}
+			}
 			if len(a.pendingSTTRequestIDs) > 0 {
 				info.sttRequestIDs = append([]string(nil), a.pendingSTTRequestIDs...)
 			}
@@ -4719,7 +4809,13 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			return
 		}
 		a.eouMu.Unlock()
-		if _, err := a.completeUserTurn(a.ctx, info); err != nil {
+		_, err := a.completeUserTurn(a.ctx, info)
+		if info.lateFinals != nil {
+			for _, ev := range info.lateFinals.replay {
+				a.processFinalTranscript(ev, true)
+			}
+		}
+		if err != nil {
 			a.Session.Logger().Errorw("user turn completion failed", err)
 			return
 		}
