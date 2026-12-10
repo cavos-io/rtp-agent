@@ -23,6 +23,7 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const googleTTSRequestTimeout = 10 * time.Second
@@ -41,6 +42,7 @@ type TTS struct {
 	prompt  *string
 	audio   *texttospeechpb.AudioConfig
 	custom  *texttospeechpb.CustomPronunciations
+	extra   *texttospeechpb.StreamingSynthesizeConfig
 	stream  bool
 	ssml    bool
 	markup  bool
@@ -82,6 +84,7 @@ type googleTTSConfig struct {
 	encodingSet  bool
 	custom       *texttospeechpb.CustomPronunciations
 	customSet    bool
+	extra        *texttospeechpb.StreamingSynthesizeConfig
 	streaming    bool
 	enableSSML   bool
 	useMarkup    bool
@@ -187,6 +190,12 @@ func WithGoogleTTSCustomPronunciations(custom *texttospeechpb.CustomPronunciatio
 	}
 }
 
+func WithGoogleTTSStreamingConfig(config *texttospeechpb.StreamingSynthesizeConfig) TTSOption {
+	return func(cfg *googleTTSConfig) {
+		cfg.extra = config
+	}
+}
+
 func WithGoogleTTSStreaming(enabled bool) TTSOption {
 	return func(cfg *googleTTSConfig) {
 		cfg.streaming = enabled
@@ -286,6 +295,7 @@ func newGoogleTTSWithConfig(client googleTTSClient, cfg googleTTSConfig) *TTS {
 		model:   cfg.model,
 		prompt:  cfg.prompt,
 		custom:  cfg.custom,
+		extra:   cfg.extra,
 		stream:  cfg.streaming,
 		ssml:    cfg.enableSSML,
 		markup:  cfg.useMarkup,
@@ -499,6 +509,7 @@ func (t *TTS) Stream(ctx context.Context) (tts.SynthesizeStream, error) {
 		prompt: t.prompt,
 		audio:  googleCloneAudioConfig(t.audio),
 		custom: t.custom,
+		extra:  t.extra,
 		markup: t.markup,
 	}
 	stream.cond = sync.NewCond(&stream.mu)
@@ -723,6 +734,7 @@ type googleTTSSynthesizeStream struct {
 	prompt      *string
 	audio       *texttospeechpb.AudioConfig
 	custom      *texttospeechpb.CustomPronunciations
+	extra       *texttospeechpb.StreamingSynthesizeConfig
 	markup      bool
 	buffer      strings.Builder
 	closing     atomic.Bool
@@ -934,6 +946,26 @@ func (s *googleTTSSynthesizeStream) nextPromptLocked() *string {
 	return s.prompt
 }
 
+func (s *googleTTSSynthesizeStream) streamingConfig() *texttospeechpb.StreamingSynthesizeConfig {
+	config := &texttospeechpb.StreamingSynthesizeConfig{
+		Voice: s.voice,
+		StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
+			AudioEncoding:   googleTTSStreamingAudioEncoding(s.audio.GetAudioEncoding()),
+			SampleRateHertz: s.audio.GetSampleRateHertz(),
+			SpeakingRate:    s.audio.GetSpeakingRate(),
+		},
+		CustomPronunciations: s.custom,
+	}
+	if s.extra == nil {
+		return config
+	}
+	merged := proto.CloneOf(config)
+	proto.Merge(merged, s.extra)
+	merged.StreamingAudioConfig.AudioEncoding = config.StreamingAudioConfig.AudioEncoding
+	merged.StreamingAudioConfig.SampleRateHertz = config.StreamingAudioConfig.SampleRateHertz
+	return merged
+}
+
 func (s *googleTTSSynthesizeStream) ensureActiveStreamLocked() (texttospeechpb.TextToSpeech_StreamingSynthesizeClient, error) {
 	if s.active != nil {
 		return s.active, nil
@@ -944,15 +976,7 @@ func (s *googleTTSSynthesizeStream) ensureActiveStreamLocked() (texttospeechpb.T
 	}
 	if err := stream.Send(&texttospeechpb.StreamingSynthesizeRequest{
 		StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_StreamingConfig{
-			StreamingConfig: &texttospeechpb.StreamingSynthesizeConfig{
-				Voice: s.voice,
-				StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
-					AudioEncoding:   googleTTSStreamingAudioEncoding(s.audio.GetAudioEncoding()),
-					SampleRateHertz: s.audio.GetSampleRateHertz(),
-					SpeakingRate:    s.audio.GetSpeakingRate(),
-				},
-				CustomPronunciations: s.custom,
-			},
+			StreamingConfig: s.streamingConfig(),
 		},
 	}); err != nil {
 		_ = stream.CloseSend()
