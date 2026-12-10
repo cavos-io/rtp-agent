@@ -2,7 +2,7 @@ package nltk
 
 const (
 	PluginTitle   = "rtp-agent.plugins.nltk"
-	PluginVersion = "v0.10.0"
+	PluginVersion = "v0.10.1"
 	PluginPackage = "rtp-agent.plugins.nltk"
 )
 

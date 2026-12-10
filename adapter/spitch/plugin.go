@@ -2,6 +2,6 @@ package spitch
 
 const (
 	PluginTitle   = "rtp-agent.plugins.spitch"
-	PluginVersion = "v0.10.0"
+	PluginVersion = "v0.10.1"
 	PluginPackage = "rtp-agent.plugins.spitch"
 )

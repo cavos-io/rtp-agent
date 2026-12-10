@@ -2,7 +2,7 @@ package clova
 
 const (
 	PluginTitle   = "rtp-agent.plugins.clova"
-	PluginVersion = "v0.10.0"
+	PluginVersion = "v0.10.1"
 	PluginPackage = "rtp-agent.plugins.clova"
 )
 
