@@ -2289,7 +2289,7 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 	}
 	speechSeq := a.speechEpoch()
 	a.userTurnMu.Lock()
-	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+	if a.ownedByCommittedTurnLocked(speechSeq, replay) {
 		a.userTurnMu.Unlock()
 		return
 	}
@@ -2402,7 +2402,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
 		return
 	}
-	if speechSeq != 0 && speechSeq == a.committedSpeechSeq {
+	if a.ownedByCommittedTurnLocked(speechSeq, replay) {
 		msg := &llm.ChatMessage{
 			Role:                 llm.ChatRoleUser,
 			Content:              []llm.ChatContent{{Text: transcript}},
@@ -4238,6 +4238,18 @@ func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confi
 		CreatedAt:            time.Now(),
 		TranscriptOnly:       true,
 	})
+}
+
+func (a *AgentActivity) ownedByCommittedTurnLocked(speechSeq uint64, held bool) bool {
+	if speechSeq == 0 || speechSeq != a.committedSpeechSeq {
+		return false
+	}
+	if held || a.lateFinalPendingSeq == speechSeq {
+		return true
+	}
+	a.queueMu.Lock()
+	defer a.queueMu.Unlock()
+	return len(a.speechQueue) > 0 || (a.currentSpeech != nil && !a.currentSpeech.IsDone())
 }
 
 type queuedLateFinal struct {
