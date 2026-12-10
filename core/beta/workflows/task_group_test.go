@@ -397,6 +397,35 @@ func TestTaskGroupMergesCompletedChildChatContext(t *testing.T) {
 	}
 }
 
+func TestTaskGroupMergesChildUserTurnInSpeechOrder(t *testing.T) {
+	origin := time.Unix(1_700_000_000, 0)
+	group := NewTaskGroup(false, false)
+	group.Add("child", "Asks again while the caller answers", func() agent.AgentInterface {
+		return &speechOrderTask{AgentTask: *agent.NewAgentTask[string]("speech order task"), origin: origin}
+	})
+	session := agent.NewAgentSession(group, nil, agent.AgentSessionOptions{})
+	group.Agent.Start(session, group)
+	defer group.Agent.GetActivity().Stop()
+
+	select {
+	case <-group.Result:
+	case err := <-group.Err:
+		t.Fatalf("group failed with %v, want completed result", err)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for task group result")
+	}
+
+	var order []string
+	for _, item := range group.ChatCtx.Items {
+		if msg, ok := item.(*llm.ChatMessage); ok && (msg.Role == llm.ChatRoleUser || msg.Role == llm.ChatRoleAssistant) {
+			order = append(order, msg.ID)
+		}
+	}
+	if len(order) != 2 || order[0] != "child-user" || order[1] != "child-reask" {
+		t.Fatalf("group message order = %#v, want speech order (child-user, child-reask)", order)
+	}
+}
+
 func TestTaskGroupSummarizesMergedChatContext(t *testing.T) {
 	group := NewTaskGroup(true, false)
 	child := newChatContextTask("child-done")
@@ -536,4 +565,25 @@ func findTaskGroupSummaryMessage(chatCtx *llm.ChatContext) *llm.ChatMessage {
 		}
 	}
 	return nil
+}
+
+type speechOrderTask struct {
+	agent.AgentTask[string]
+	origin time.Time
+}
+
+func (t *speechOrderTask) OnEnter() {
+	t.ChatCtx.Append(&llm.ChatMessage{
+		ID:        "child-reask",
+		Role:      llm.ChatRoleAssistant,
+		Content:   []llm.ChatContent{{Text: "please repeat"}},
+		CreatedAt: t.origin.Add(4 * time.Second),
+	})
+	t.ChatCtx.Append(&llm.ChatMessage{
+		ID:        "child-user",
+		Role:      llm.ChatRoleUser,
+		Content:   []llm.ChatContent{{Text: "yes correct"}},
+		CreatedAt: t.origin.Add(time.Second),
+	})
+	_ = t.Complete("done")
 }
