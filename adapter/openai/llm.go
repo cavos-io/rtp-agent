@@ -2606,9 +2606,13 @@ func buildOpenAIToolCall(toolCall *llm.FunctionCall) openai.ToolCall {
 }
 
 func buildOpenAIToolOutput(toolOutput *llm.FunctionCallOutput) openai.ChatCompletionMessage {
+	content := toolOutput.Output
+	if content == "" {
+		content = " "
+	}
 	return openai.ChatCompletionMessage{
 		Role:       openai.ChatMessageRoleTool,
-		Content:    toolOutput.Output,
+		Content:    content,
 		ToolCallID: toolOutput.CallID,
 	}
 }
