@@ -15,6 +15,29 @@ func TestNewOpenAILLMWithBaseURLProviderUsesReferenceHost(t *testing.T) {
 	}
 }
 
+func TestBuildOpenAIChatMessagesSendsContentForSilentToolResult(t *testing.T) {
+	call := llm.FunctionCall{ID: "turn/tool-1", CallID: "call_end", Name: "end_call", Arguments: `{}`}
+	result := llm.MakeFunctionCallOutput(call, "", llm.StopResponse{})
+	ctx := llm.NewChatContext()
+	ctx.Items = []llm.ChatItem{&call, result.FncCallOut}
+
+	messages := buildOpenAIChatMessages(ctx)
+	if len(messages) != 2 || messages[1].Role != "tool" {
+		t.Fatalf("messages = %#v, want tool call and tool result", messages)
+	}
+	raw, err := json.Marshal(messages[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent["content"].(string); !ok {
+		t.Fatalf("tool message = %s, want a string content; the provider rejects null", raw)
+	}
+}
+
 func TestBuildOpenAIChatMessagesGroupsToolCallsWithOutputs(t *testing.T) {
 	ctx := llm.NewChatContext()
 	groupID := "assistant-turn"
