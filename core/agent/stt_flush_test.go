@@ -496,6 +496,104 @@ func TestFlushedFinalBeforeResumedVADCallback(t *testing.T) {
 	})
 }
 
+func TestSTTFlushKeepsSpeechResumedWithinSmartTurnWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := turnSpanRecorder(t)
+		a, _, stream, _ := setupFlushTest(t, TurnDetectionModeVAD)
+		a.Agent.MinEndpointingDelay, a.Agent.MaxEndpointingDelay = .25, 1
+		detector := &fakeStreamDetector{}
+		a.Agent.TurnDetector = detector
+		runtime := &a.Session.turnStream
+		if err := runtime.configure(a.ctx, detector); err != nil {
+			t.Fatal(err)
+		}
+		runtime.activate(a)
+		t.Cleanup(func() { _ = runtime.close() })
+
+		var wantEvents []sttTraceEvent
+		send := func(kind stt.SpeechEventType, transcript string) {
+			now := time.Now()
+			wantEvents = append(wantEvents, sttTraceEvent{ReceivedAt: timeToUnixSeconds(now), Type: kind, TranscriptLength: len(transcript)})
+			stream.results <- &stt.SpeechEvent{Type: kind, ReceivedAt: now, Alternatives: []stt.SpeechData{{Text: transcript, Confidence: 1}}}
+			synctest.Wait()
+		}
+		firstStart := time.Now()
+		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+		time.Sleep(650 * time.Millisecond)
+		a.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, Timestamp: .65, RawAccumulatedSilence: .25})
+		call := nextTurnCall(t, detector.streams[0])
+		a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, Timestamp: .65, SilenceDuration: .25})
+		call.reply <- AudioTurnResult{Probability: .2142, IsComplete: false}
+		time.Sleep(249 * time.Millisecond)
+		synctest.Wait()
+		if stream.count.Load() != 0 {
+			t.Fatal("flushed before the 500ms midpoint")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if stream.count.Load() != 1 {
+			t.Fatal("missing flush at the midpoint")
+		}
+
+		// The callback arrives 540ms after speech ended, with onset at 412ms.
+		time.Sleep(40 * time.Millisecond)
+		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, Timestamp: .94, SpeechDuration: .128})
+		send(stt.SpeechEventInterimTranscript, "book")
+		send(stt.SpeechEventFinalTranscript, "book a table")
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if len(a.Session.History().Messages()) != 0 {
+			t.Fatal("committed during resumed speech")
+		}
+		send(stt.SpeechEventInterimTranscript, "for two")
+		a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech, Timestamp: 1.44})
+		send(stt.SpeechEventFinalTranscript, "for two tonight")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		const want = "book a table for two tonight"
+		messages := a.Session.History().Messages()
+		if len(messages) != 1 {
+			t.Fatalf("got %d commits, want one", len(messages))
+		}
+		if got := messages[0].TextContent(); got != want {
+			t.Fatalf("committed %q, want %q", got, want)
+		}
+		startedTurns := 0
+		for _, span := range recorder.Started() {
+			if span.Name() == "user_turn" {
+				startedTurns++
+			}
+		}
+		if startedTurns != 1 {
+			t.Fatalf("started %d user_turn spans, want one", startedTurns)
+		}
+		for _, span := range recorder.Ended() {
+			if span.Name() != "user_turn" {
+				continue
+			}
+			attrs := spanAttributeValues(span.Attributes())
+			if !span.StartTime().Equal(firstStart) || attrs[telemetry.AttrUserTranscript].AsString() != want {
+				t.Fatalf("user_turn started at %v with transcript %q", span.StartTime(), attrs[telemetry.AttrUserTranscript].AsString())
+			}
+			var events []sttTraceEvent
+			if err := json.Unmarshal([]byte(attrs[telemetry.AttrSTTEvents].AsString()), &events); err != nil || !reflect.DeepEqual(events, wantEvents) {
+				t.Fatalf("user_turn STT events = %v, want %v (error: %v)", events, wantEvents, err)
+			}
+			var speakingStarts []time.Duration
+			for _, child := range recorder.Ended() {
+				if child.Name() == "user_speaking" && child.Parent().SpanID() == span.SpanContext().SpanID() {
+					speakingStarts = append(speakingStarts, child.StartTime().Sub(firstStart))
+				}
+			}
+			if !reflect.DeepEqual(speakingStarts, []time.Duration{0, 812 * time.Millisecond}) {
+				t.Fatalf("user_speaking starts = %v, want [0s 812ms]", speakingStarts)
+			}
+			return
+		}
+		t.Fatal("missing ended user_turn span")
+	})
+}
+
 func TestSilentFlushDoesNotClaimResumedSpeech(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)

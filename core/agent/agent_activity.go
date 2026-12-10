@@ -1949,8 +1949,15 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 		}
 		a.userTurnMu.Lock()
 		a.finishResolvedEmptyUserTurn(startedAt)
-		completed := a.takeCompletedSegmentLocked(startedAt, vadTurn)
-		split := completed != nil || a.detachFlushedSegmentLocked(startedAt)
+		var completed *EndOfTurnInfo
+		var split bool
+		if seg := a.flushedSegment; seg != nil && seg.belowThreshold && startedAt.Before(seg.info.endpointingNotBefore) {
+			// The mid-window flush can precede the delayed VAD onset callback.
+			a.flushedSegment = nil
+		} else {
+			completed = a.takeCompletedSegmentLocked(startedAt, vadTurn)
+			split = completed != nil || a.detachFlushedSegmentLocked(startedAt)
+		}
 		a.userSpeechStartedAt = startedAt
 		if a.userTurnStartedAt.IsZero() {
 			a.userTurnStartedAt = startedAt
@@ -4715,7 +4722,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			if negative && !waitEndpointing(ctx, maxDelay/2-time.Since(anchor).Seconds()) {
 				return
 			}
-			segment := &flushedSpeechSegment{stream: flushStream}
+			segment := &flushedSpeechSegment{stream: flushStream, belowThreshold: negative}
 			segment.info.endpointingNotBefore = anchor.Add(time.Duration(endpointingDelay * float64(time.Second)))
 			if info.endpointingNotBefore.After(segment.info.endpointingNotBefore) {
 				segment.info.endpointingNotBefore = info.endpointingNotBefore

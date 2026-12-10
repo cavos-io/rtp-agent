@@ -14,10 +14,11 @@ import (
 // The recognizer delivers the rest of a flushed utterance in stream order.
 // Its turn may still be awaiting a final when VAD opens the next speaking span.
 type flushedSpeechSegment struct {
-	stream    stt.RecognizeStream
-	info      EndOfTurnInfo
-	interim   string
-	nextStart time.Time
+	stream         stt.RecognizeStream
+	info           EndOfTurnInfo
+	belowThreshold bool
+	interim        string
+	nextStart      time.Time
 }
 
 // Called at VAD onset with the session and user-turn locks held.
