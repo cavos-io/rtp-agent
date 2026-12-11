@@ -45,7 +45,7 @@ def load_reference_llm_value_class(class_name: str):
                 for field in getattr(self.__class__, "__annotations__", {})
             }
 
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/llm.py"
+    path = livekit_agents_dir() / "llm/llm.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     class_node = next(
         (
@@ -94,7 +94,7 @@ def load_reference_llm_realtime_class(class_name: str):
             for field, value in kwargs.items():
                 setattr(self, field, value)
 
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/realtime.py"
+    path = livekit_agents_dir() / "llm/realtime.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     class_node = next(
         (
@@ -133,7 +133,7 @@ class RemoteScenarioMessage:
 
 
 def load_reference_remote_chat_context_class():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/remote_chat_context.py"
+    path = livekit_agents_dir() / "llm/remote_chat_context.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     body = [
         node
@@ -158,7 +158,7 @@ def load_reference_remote_chat_context_class():
 
 
 def load_reference_strict_schema_normalizer():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/_strict.py"
+    path = livekit_agents_dir() / "llm/_strict.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     body = [
         node
@@ -308,11 +308,11 @@ def load_reference_llm_fallback():
     load_reference_types()
     load_reference_exceptions()
 
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/fallback_adapter.py"
+    path = livekit_agents_dir() / "llm/fallback_adapter.py"
     from contextvars import ContextVar
     telemetry = types.ModuleType("livekit.agents.telemetry")
     telemetry.gen_ai = types.SimpleNamespace(_llm_request_attributes=ContextVar("request_attrs", default=None))
-    trace_types_path = repo_root() / "refs/agents/livekit-agents/livekit/agents/telemetry/trace_types.py"
+    trace_types_path = livekit_agents_dir() / "telemetry/trace_types.py"
     spec = importlib.util.spec_from_file_location("livekit.agents.telemetry.trace_types", trace_types_path)
     telemetry.trace_types = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(telemetry.trace_types)
@@ -999,7 +999,10 @@ def llm_fallback(input_data: Any) -> dict[str, Any]:
 
         return asyncio.run(run())
     if action == "availability_failed":
-        primary = FakeLLM("primary", [RuntimeError("primary stream failed")])
+        primary = FakeLLM(
+            "primary",
+            streams=[[RuntimeError("primary stream failed")], [RuntimeError("recovery failed")]],
+        )
         fallback = FakeLLM("fallback", [FakeChunk("fallback")])
         adapter = module.FallbackAdapter([primary, fallback])
         availability_events: list[dict[str, Any]] = []

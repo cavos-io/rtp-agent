@@ -107,7 +107,7 @@ changed_path_case_names() {
       count = split(command, parts, /[[:space:]]+/)
       for (i = 1; i <= count; i++) {
         token = parts[i]
-        if (token ~ /^(\.\/)?[[:alnum:]_./-]+$/) {
+        if (token ~ /^(\.\/)?[[:alnum:]_.\/-]+$/) {
           add_path(token)
         }
       }

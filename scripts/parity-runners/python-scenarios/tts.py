@@ -3,7 +3,7 @@ from collections.abc import AsyncIterable
 import time
 
 def load_reference_text_transforms():
-    base = repo_root() / "refs/agents/livekit-agents/livekit/agents/voice/transcription"
+    base = livekit_agents_dir() / "voice/transcription"
     voice_mod = sys.modules.get("livekit.agents.voice") or types.ModuleType("livekit.agents.voice")
     transcription_mod = sys.modules.get("livekit.agents.voice.transcription") or types.ModuleType(
         "livekit.agents.voice.transcription"

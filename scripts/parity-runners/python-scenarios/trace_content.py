@@ -3,13 +3,13 @@ import ast
 import runpy
 import types
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
+
+from common import livekit_agents_dir
 
 
 def trace_content(input_data: Any) -> dict[str, Any]:
-    root = Path(__file__).resolve().parents[3]
-    telemetry = root / "refs/agents/livekit-agents/livekit/agents/telemetry"
+    telemetry = livekit_agents_dir() / "telemetry"
     trace_types = types.SimpleNamespace(**runpy.run_path(str(telemetry / "trace_types.py")))
     source = ast.parse((telemetry / "pii.py").read_text())
     # These are the actual source definitions, not a second implementation.

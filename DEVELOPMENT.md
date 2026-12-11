@@ -179,6 +179,10 @@ scripts/check-deadcode.sh
 
 `parity-validate.sh --case` and `parity-gate.sh --case` are focused inner-loop checks. Run the unfiltered `scripts/parity-gate.sh` before declaring a parity-sensitive implementation complete; it runs all manifest cases and invokes the staged test-integrity and analyzer guards. Confirm those guards actually selected the intended files before citing them as evidence.
 
+The validator runs Python JSON scenarios against a LiveKit Agents 1.9.1 snapshot (`62929fc06`) extracted from local Git history under `refs/agents`. Set `PARITY_LIVEKIT_AGENTS_DIR` to the `livekit/agents` source directory when testing a different reference revision.
+
+The native TEN VAD cases require Linux amd64 with CGO, libc++, and the model and testset under `refs/ten-vad`. On other hosts, set `PARITY_TAGGED_GO` to a Go launcher that runs tagged tests in a Linux amd64 environment with those fixtures. Run the full gate with that environment variable set.
+
 Use these as discovery and inventory aids, never as parity proof:
 
 ```sh
