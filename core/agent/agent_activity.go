@@ -105,8 +105,6 @@ type EndOfTurnInfo struct {
 	StartedSpeakingAt      *float64
 	StoppedSpeakingAt      *float64
 
-	FromInterimFallback bool
-
 	endpointingNotBefore time.Time
 	finalPrefixSeq       uint64
 	sttRequestIDs        []string
@@ -153,10 +151,9 @@ type AgentActivity struct {
 	manualTurnCommitted          bool
 	userTurnSeq                  uint64
 
-	interimCommittedTurn bool
-	committedSpeechSeq   uint64
-	lateFinalPendingSeq  uint64
-	lateFinalQueue       []queuedLateFinal
+	committedSpeechSeq  uint64
+	lateFinalPendingSeq uint64
+	lateFinalQueue      []queuedLateFinal
 
 	providerUnsubscribes []func()
 	registeredTools      []llm.Tool
@@ -166,7 +163,6 @@ type AgentActivity struct {
 	pendingInterimTranscript         string
 	pendingInterimLanguage           string
 	pendingInterimSpeakerID          string
-	pendingInterimConfidence         float64
 	pendingPreflightTranscript       string
 	pendingPreflightConfidence       float64
 	deferredEndpointingEnd           *float64
@@ -222,7 +218,6 @@ type AgentActivity struct {
 	userTurnStartedAt            time.Time
 	userSpeechStartedAt          time.Time
 	userSpeechStoppedAt          time.Time
-	ignoreUserTranscriptUntil    time.Time
 	endOnlyTranscriptCutoff      time.Time
 	refreshEndOnlyCutoff         bool
 	heldSTTEvents                []*stt.SpeechEvent
@@ -232,17 +227,12 @@ type AgentActivity struct {
 	adaptiveBackchannelSegments  []adaptiveBackchannelSegment
 	adaptiveVADOwned             atomic.Bool
 
-	backchannelBoundaryMu    sync.Mutex
-	backchannelBoundaryUntil time.Time
-	audioActivityDisabled    bool
-
 	falseInterruptionMu       sync.Mutex
 	pausedSpeech              *pausedSpeechInfo
 	falseInterruptionTimer    *time.Timer
 	falseInterruptionTimerSeq uint64
 	// Guarded by userTurnMu; retained until the next onset or accepted text.
-	resolvedEmptyTurn  *resolvedEmptyUserTurn
-	agentSpeechEndedAt time.Time
+	resolvedEmptyTurn *resolvedEmptyUserTurn
 
 	userTurnExceededCancel context.CancelFunc
 	userTurnExceededSeq    uint64
@@ -284,10 +274,9 @@ type scheduledSpeech struct {
 }
 
 type pausedSpeechInfo struct {
-	handle            *SpeechHandle
-	agentState        AgentState
-	timeout           time.Duration
-	awaitedTranscript bool
+	handle     *SpeechHandle
+	agentState AgentState
+	timeout    time.Duration
 }
 
 // A resumed interruption is provisional: a delayed transcript can still claim it.
@@ -1173,7 +1162,6 @@ func (a *AgentActivity) UpdateOptions(opts AgentSessionUpdateOptions) error {
 		a.Session.turnStream.invalidate(a)
 		if a.adaptiveInterruptionActive() && !a.InterruptionEnabled() {
 			a.releaseAdaptiveTranscripts(time.Time{}, time.Time{})
-			a.restoreAudioActivityInterruption()
 		}
 	}
 	updater, ok := a.Session.Assistant.(realtimeOptionsUpdatingAssistant)
@@ -1908,19 +1896,12 @@ func (a *AgentActivity) onStartOfSpeech(ev *vad.VADEvent, sttStartedAt *float64)
 }
 
 func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *float64, replay bool) {
-	// The user speaking again is the last chance to act on speech parked by
-	// holdSTTEventWhileAgentSpeaking. Drain — decide, then reset — before the new turn
-	// overwrites userSpeechStartedAt, or a replayed transcript gets the new turn's timestamp.
 	startedAt := time.Now()
 	if sttStartedAt != nil {
 		startedAt = unixSecondsToTime(*sttStartedAt)
 	} else if ev != nil {
 		startedAt = vadSpeechStartedAt(ev)
 	}
-	if !a.adaptiveInterruptionActive() {
-		a.drainHeldUserTranscriptWindow()
-	}
-
 	a.speechBoundaryMu.Lock()
 	if ev != nil {
 		a.Session.turnStream.vadEvent(a, ev, 0)
@@ -1932,7 +1913,6 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 		a.interruptionDetected = false
 		a.overlapSpeechEnded = false
 	}
-	a.setInterimCommittedTurn(false)
 	if !wasSpeaking {
 		if !replay {
 			a.adaptiveOverlapPending.Store(false)
@@ -1949,6 +1929,7 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 		}
 		a.userTurnMu.Lock()
 		a.finishResolvedEmptyUserTurn(startedAt)
+		a.endOnlyTranscriptCutoff = time.Time{}
 		var completed *EndOfTurnInfo
 		var split bool
 		if seg := a.flushedSegment; seg != nil && seg.belowThreshold && startedAt.Before(seg.info.endpointingNotBefore) {
@@ -2019,15 +2000,12 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 	if a.startAdaptiveOverlap(a.userSpeechStartedAt, onset) {
 		return
 	}
-	// pause priority: on ANY barge-in during agent speech, pause immediately regardless of
-	// duration or transcript (bypasses MinInterruptionDuration + the backchannel-boundary window).
-	if a.Session != nil && a.Session.AgentStateValue() == AgentStateSpeaking {
-		if a.pauseSpeechForFalseInterruption(time.Time{}, "speech onset") {
-			return
+	if a.adaptiveInterruptionActive() {
+		if a.Session.AgentStateValue() == AgentStateSpeaking {
+			a.pauseSpeechForFalseInterruption("speech onset")
+		} else {
+			a.pauseThinkingSpeechForFalseInterruption()
 		}
-	}
-	if a.pauseThinkingSpeechForFalseInterruption() {
-		return
 	}
 }
 
@@ -2200,15 +2178,12 @@ func (a *AgentActivity) OnInterruption(ev OverlappingSpeechEvent) {
 	}
 	a.overlapSpeechEnded = true
 	a.interruptionDetected = true
-	a.restoreAudioActivityInterruption()
 	ignoreUntil := overlappingSpeechIgnoreUntil(ev)
 	if a.adaptiveInterruptionActive() {
 		a.releaseAdaptiveTranscripts(ev.DetectedAt, ignoreUntil)
-		a.interruptByAudioActivity("adaptive model verdict", "detected_at", ev.DetectedAt, ignoreUntil)
+		a.interruptByAudioActivity("adaptive model verdict", "detected_at", ev.DetectedAt)
 	} else {
-		a.interruptByAudioActivity("overlapping speech", "detected_at", ev.DetectedAt, ignoreUntil)
-		a.onAgentSpeechEnded(ignoreUntil)
-		a.flushHeldSTTEvents()
+		a.interruptByAudioActivity("overlapping speech", "detected_at", ev.DetectedAt)
 	}
 	if a.adaptiveInterruptionActive() && !a.isUserSpeaking() {
 		a.startFalseInterruptionTimer()
@@ -2234,7 +2209,7 @@ func (a *AgentActivity) OnVADInferenceDone(ev *vad.VADEvent) {
 	if a.shortInterruptionTranscript(a.currentInterruptionTranscript()) {
 		return
 	}
-	a.interruptByAudioActivity("VAD inference", "speech_duration", ev.SpeechDuration, time.Time{})
+	a.interruptByAudioActivity("VAD inference", "speech_duration", ev.SpeechDuration)
 }
 
 func (a *AgentActivity) updateVADInferenceTiming(ev *vad.VADEvent) {
@@ -2290,13 +2265,10 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 		speakerID = ev.Alternatives[0].SpeakerID
 		confidence = ev.Alternatives[0].Confidence
 	}
-	if a.shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev) {
-		a.Session.Logger().Debugw("dropping stale interim transcript before agent speech end", "transcript", transcript)
-		return
-	}
 	speechSeq := a.speechEpoch()
+	heldOrPlaying := replay || a.Session.AgentStateValue() == AgentStateSpeaking
 	a.userTurnMu.Lock()
-	if a.ownedByCommittedTurnLocked(speechSeq, replay) {
+	if a.ownedByCommittedTurnLocked(speechSeq, heldOrPlaying) {
 		a.userTurnMu.Unlock()
 		return
 	}
@@ -2318,7 +2290,6 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 	a.pendingInterimTranscript = transcript
 	a.pendingInterimLanguage = language
 	a.pendingInterimSpeakerID = speakerID
-	a.pendingInterimConfidence = confidence
 	a.pendingPreflightTranscript = preflightTranscript
 	a.pendingPreflightConfidence = preflightConfidence
 	a.userTurnMu.Unlock()
@@ -2334,7 +2305,7 @@ func (a *AgentActivity) processInterimTranscript(ev *stt.SpeechEvent, replay boo
 	turnDetection := a.turnDetectionMode()
 	if transcript != "" && turnDetection != TurnDetectionModeManual && turnDetection != TurnDetectionModeRealtimeLLM {
 		if !a.shortInterruptionTranscript(transcript) {
-			a.interruptByAudioActivity("interim transcript", "transcript", transcript, time.Time{})
+			a.interruptByAudioActivity("interim transcript", "transcript", transcript)
 			if !a.isUserSpeaking() {
 				a.startFalseInterruptionTimer()
 			}
@@ -2378,7 +2349,6 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 	if !replay && a.adaptiveInterruptionActive() && a.Session.AgentStateValue() == AgentStateSpeaking {
 		a.noteAdaptiveVADOwnership("final_transcript", time.Now())
-		a.restoreAudioActivityInterruption()
 	}
 	if a.shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev) {
 		a.Session.Logger().Debugw("dropping stale final transcript before agent speech end", "transcript", transcript)
@@ -2402,14 +2372,9 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
 	speechSeq := a.speechEpoch()
+	heldOrPlaying := replay || a.Session.AgentStateValue() == AgentStateSpeaking
 	a.userTurnMu.Lock()
-	if a.interimCommittedTurn {
-		a.userTurnMu.Unlock()
-		// The interim fallback already answered this speech epoch.
-		a.Session.Logger().Debugw("dropping late final transcript for already-committed interim turn", "transcript", transcript)
-		return
-	}
-	if a.ownedByCommittedTurnLocked(speechSeq, replay) {
+	if a.ownedByCommittedTurnLocked(speechSeq, heldOrPlaying) {
 		msg := &llm.ChatMessage{
 			Role:                 llm.ChatRoleUser,
 			Content:              []llm.ChatContent{{Text: transcript}},
@@ -2473,7 +2438,6 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	a.pendingInterimTranscript = ""
 	a.pendingInterimLanguage = ""
 	a.pendingInterimSpeakerID = ""
-	a.pendingInterimConfidence = 0
 	a.pendingPreflightTranscript = ""
 	a.pendingPreflightConfidence = 0
 	a.userTurnStartedAt = time.Time{}
@@ -2484,7 +2448,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	turnDetection := a.turnDetectionMode()
 	if turnDetection != TurnDetectionModeManual && turnDetection != TurnDetectionModeRealtimeLLM {
 		if !a.shortInterruptionTranscript(transcript) {
-			a.interruptByAudioActivity("final transcript", "transcript", transcript, time.Time{})
+			a.interruptByAudioActivity("final transcript", "transcript", transcript)
 			if !a.isUserSpeaking() {
 				a.startFalseInterruptionTimer()
 			}
@@ -2500,19 +2464,15 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	}
 }
 
-func (a *AgentActivity) holdUserTranscriptsUntil(ignoreUntil time.Time) {
-	if a == nil || ignoreUntil.IsZero() {
+// recordPlaybackEnd keeps a cutoff for late STT finals from earlier audio.
+func (a *AgentActivity) recordPlaybackEnd(endedAt time.Time) {
+	if a == nil || endedAt.IsZero() {
 		return
 	}
-	if cooldown := a.heldTranscriptEndCooldown(); cooldown > 0 {
-		ignoreUntil = ignoreUntil.Add(-cooldown)
-	}
+	cutoff := endedAt.Add(-a.heldTranscriptEndCooldown())
 	a.userTurnMu.Lock()
-	if a.ignoreUserTranscriptUntil.IsZero() || ignoreUntil.Before(a.ignoreUserTranscriptUntil) {
-		a.ignoreUserTranscriptUntil = ignoreUntil
-	}
-	if a.refreshEndOnlyCutoff || a.endOnlyTranscriptCutoff.IsZero() || ignoreUntil.Before(a.endOnlyTranscriptCutoff) {
-		a.endOnlyTranscriptCutoff = ignoreUntil
+	if a.refreshEndOnlyCutoff || a.endOnlyTranscriptCutoff.IsZero() || cutoff.Before(a.endOnlyTranscriptCutoff) {
+		a.endOnlyTranscriptCutoff = cutoff
 		a.refreshEndOnlyCutoff = false
 	}
 	a.userTurnMu.Unlock()
@@ -2525,46 +2485,24 @@ func (a *AgentActivity) heldTranscriptEndCooldown() time.Duration {
 	return time.Duration(a.Session.Options.BackchannelBoundaryEnd * float64(time.Second))
 }
 
-func (a *AgentActivity) armBackchannelBoundary(startedAt time.Time) {
-	if a == nil || a.Session == nil {
-		return
-	}
+func (a *AgentActivity) onAgentSpeechStarted(startedAt time.Time) {
 	a.resetUserTurnLimitTracker()
-	duration := time.Duration(a.Session.Options.BackchannelBoundaryStart * float64(time.Second))
-	a.backchannelBoundaryMu.Lock()
-	a.audioActivityDisabled = false
-	if duration > 0 {
-		a.backchannelBoundaryUntil = startedAt.Add(duration)
-	} else {
-		a.backchannelBoundaryUntil = time.Time{}
-		a.audioActivityDisabled = true
-	}
-	a.backchannelBoundaryMu.Unlock()
 	a.userTurnMu.Lock()
-	a.holdSTTWhileAgentSpeaking = a.InterruptionEnabled() && !a.adaptiveInterruptionActive()
 	a.refreshEndOnlyCutoff = true
+	a.holdSTTWhileAgentSpeaking = false
 	a.adaptiveAgentSpeechStartedAt = startedAt
 	a.adaptiveVADOwned.Store(false)
 	a.userTurnMu.Unlock()
-	if a.adaptiveInterruptionActive() {
-		if err := a.adaptiveStream().StartAgentSpeech(); err != nil {
-			go a.fallbackAdaptiveInterruption()
-			return
-		}
-	}
-	if a.adaptiveInterruptionActive() && a.isUserSpeaking() {
-		a.startAdaptiveOverlap(startedAt, nil)
-	}
-}
-
-func (a *AgentActivity) cancelBackchannelBoundary() {
-	if a == nil {
+	if !a.adaptiveInterruptionActive() {
 		return
 	}
-	a.backchannelBoundaryMu.Lock()
-	a.backchannelBoundaryUntil = time.Time{}
-	a.audioActivityDisabled = false
-	a.backchannelBoundaryMu.Unlock()
+	if err := a.adaptiveStream().StartAgentSpeech(); err != nil {
+		go a.fallbackAdaptiveInterruption()
+		return
+	}
+	if a.isUserSpeaking() {
+		a.startAdaptiveOverlap(startedAt, nil)
+	}
 }
 
 func (a *AgentActivity) onAgentSpeechEnded(endedAt time.Time) {
@@ -2579,121 +2517,34 @@ func (a *AgentActivity) onAgentSpeechEnded(endedAt time.Time) {
 			go a.fallbackAdaptiveInterruption()
 		}
 	}
-	a.cancelBackchannelBoundary()
 	if a.adaptiveInterruptionActive() {
 		a.trimAdaptiveTranscripts(endedAt, a.activeAdaptiveVADStart())
 		a.userTurnMu.Lock()
 		a.adaptiveAgentSpeechStartedAt = time.Time{}
 		a.userTurnMu.Unlock()
 	} else if a.InterruptionEnabled() {
-		a.holdUserTranscriptsUntil(endedAt)
+		a.recordPlaybackEnd(endedAt)
 	}
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = false
 	a.userTurnMu.Unlock()
-	a.falseInterruptionMu.Lock()
-	a.agentSpeechEndedAt = endedAt
-	a.falseInterruptionMu.Unlock()
-}
-
-// hasActiveFalseInterruptionPause reports whether a speech is currently paused for a false
-// interruption. Used to keep the in-flight reply's generation context alive across a barge-in
-// pause (see vadLoop): the paused sentence must survive so the resume timer can continue it.
-func (a *AgentActivity) hasActiveFalseInterruptionPause() bool {
-	if a == nil {
-		return false
-	}
-	a.falseInterruptionMu.Lock()
-	defer a.falseInterruptionMu.Unlock()
-	return a.pausedSpeech != nil
-}
-
-// sttSilencedWhileAgentSpeaking reports whether the STT input should be fed silence because
-// the agent's sentence is in flight: it is speaking, paused for a false interruption, or
-// within STTResumeCooldown seconds after speech ended. Keeps VAD live (noise still
-// pauses+resumes) while blocking echo/noise from producing a phantom transcript. Idle agent
-// => false, so real answers are heard. Gated by opts.HalfDuplexSTTWhileSpeaking.
-func (a *AgentActivity) sttSilencedWhileAgentSpeaking(now time.Time) bool {
-	if a == nil || a.Session == nil || !a.Session.Options.HalfDuplexSTTWhileSpeaking {
-		return false
-	}
-	if a.Session.AgentStateValue() == AgentStateSpeaking {
-		return true
-	}
-	a.falseInterruptionMu.Lock()
-	endedAt := a.agentSpeechEndedAt
-	a.falseInterruptionMu.Unlock()
-	cooldown := a.Session.Options.STTResumeCooldown
-	if cooldown > 0 && !endedAt.IsZero() &&
-		now.Sub(endedAt) < time.Duration(cooldown*float64(time.Second)) {
-		return true
-	}
-	return false
 }
 
 func (a *AgentActivity) audioActivityInterruptionDisabled(now time.Time) bool {
-	if a == nil || a.Session == nil {
-		return false
-	}
-	if a.Session.Options.InterruptionMode == InterruptionModeAdaptive &&
-		(a.adaptiveInterruptionFailed.Load() || (a.adaptivePipeline != nil && a.adaptivePipeline.adaptiveFailed.Load()) || a.adaptiveStream() == nil) {
-		return false
-	}
-	if a.adaptiveInterruptionActive() && a.adaptiveVADOwned.Load() {
-		return false
-	}
-	if a.adaptiveInterruptionActive() && !a.interruptionDetected && a.Session.AgentState() == AgentStateSpeaking && !a.backchannelBoundaryActive(now) {
-		return true
-	}
-	a.backchannelBoundaryMu.Lock()
-	if a.audioActivityDisabled {
-		a.backchannelBoundaryMu.Unlock()
-		return a.Session.AgentState() == AgentStateSpeaking
-	}
-	until := a.backchannelBoundaryUntil
-	if until.IsZero() {
-		a.backchannelBoundaryMu.Unlock()
-		return false
-	}
-	if now.Before(until) {
-		a.backchannelBoundaryMu.Unlock()
-		return false
-	}
-	a.backchannelBoundaryUntil = time.Time{}
-	a.backchannelBoundaryMu.Unlock()
-
-	if a.Session.AgentState() != AgentStateSpeaking {
-		return false
-	}
-	a.backchannelBoundaryMu.Lock()
-	a.audioActivityDisabled = true
-	a.backchannelBoundaryMu.Unlock()
-	return true
-}
-
-func (a *AgentActivity) restoreAudioActivityInterruption() {
-	if a == nil {
-		return
-	}
-	a.backchannelBoundaryMu.Lock()
-	a.backchannelBoundaryUntil = time.Time{}
-	a.audioActivityDisabled = false
-	a.backchannelBoundaryMu.Unlock()
+	return a.adaptiveInterruptionActive() && !a.adaptiveVADOwned.Load() &&
+		!a.interruptionDetected && a.Session.AgentState() == AgentStateSpeaking &&
+		!a.backchannelBoundaryActive(now)
 }
 
 func (a *AgentActivity) backchannelBoundaryActive(now time.Time) bool {
-	if a == nil {
+	if !a.adaptiveInterruptionActive() {
 		return false
 	}
-	a.backchannelBoundaryMu.Lock()
-	until := a.backchannelBoundaryUntil
-	if until.IsZero() || !now.Before(until) {
-		a.backchannelBoundaryUntil = time.Time{}
-		a.backchannelBoundaryMu.Unlock()
-		return false
-	}
-	a.backchannelBoundaryMu.Unlock()
-	return true
+	a.userTurnMu.Lock()
+	startedAt := a.adaptiveAgentSpeechStartedAt
+	a.userTurnMu.Unlock()
+	duration := time.Duration(a.Session.Options.BackchannelBoundaryStart * float64(time.Second))
+	return duration > 0 && !startedAt.IsZero() && now.Before(startedAt.Add(duration))
 }
 
 func overlappingSpeechIgnoreUntil(ev OverlappingSpeechEvent) time.Time {
@@ -2703,49 +2554,11 @@ func overlappingSpeechIgnoreUntil(ev OverlappingSpeechEvent) time.Time {
 	return ev.DetectedAt
 }
 
-func (a *AgentActivity) recognizePendingForLastTurn() bool {
-	if a == nil {
-		return false
-	}
-	stoppedAt := a.userSpeechStoppedAt
-	if stoppedAt.IsZero() || time.Since(stoppedAt) >= 2*time.Second {
-		return false
-	}
-	if a.pendingFinalTranscriptPresent() {
-		return false
-	}
-	a.userTurnMu.Lock()
-	hasHeld := len(a.heldSTTEvents) > 0
-	a.userTurnMu.Unlock()
-	return !hasHeld
-}
-
-func (a *AgentActivity) drainHeldUserTranscriptWindow() {
-	if a == nil {
-		return
-	}
-	a.userTurnMu.Lock()
-	hasHeld := len(a.heldSTTEvents) > 0
-	a.userTurnMu.Unlock()
-	if hasHeld {
-		if !a.adaptiveBackchannelConfirmed.Load() {
-			a.commitHeldBargeIn()
-		}
-	}
-	a.adaptiveBackchannelConfirmed.Store(false)
-	a.userTurnMu.Lock()
-	a.ignoreUserTranscriptUntil = time.Time{}
-	a.endOnlyTranscriptCutoff = time.Time{}
-	a.heldSTTEvents = nil
-	a.holdSTTWhileAgentSpeaking = false
-	a.userTurnMu.Unlock()
-}
-
 func (a *AgentActivity) holdSTTEventWhileAgentSpeaking(ev *stt.SpeechEvent) bool {
-	if a == nil || a.Session == nil || ev == nil || a.Session.AgentStateValue() != AgentStateSpeaking {
+	if !a.adaptiveInterruptionActive() || ev == nil || a.Session.AgentStateValue() != AgentStateSpeaking {
 		return false
 	}
-	if a.adaptiveInterruptionActive() && !a.InterruptionEnabled() {
+	if !a.InterruptionEnabled() {
 		a.releaseAdaptiveTranscripts(time.Time{}, time.Time{})
 		return false
 	}
@@ -2824,17 +2637,13 @@ func (a *AgentActivity) shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev *stt.Sp
 	if ev.SpeechStartTime == nil && ev.SpeechEndTime != nil {
 		return staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
 	}
-	ignoreUntil := a.ignoreUserTranscriptUntil
+	cutoff := a.endOnlyTranscriptCutoff
 	alternative := ev.Alternatives[0]
-	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
+	if cutoff.IsZero() || a.userSpeechStartedAt.IsZero() || alternative.EndTime <= 0 || alternative.StartTime == alternative.EndTime {
 		return false
 	}
 	transcriptEnd := a.userSpeechStartedAt.Add(time.Duration(alternative.EndTime * float64(time.Second)))
-	if transcriptEnd.Before(ignoreUntil) {
-		return true
-	}
-	a.ignoreUserTranscriptUntil = time.Time{}
-	return false
+	return transcriptEnd.Before(cutoff)
 }
 
 // Call with a snapshot of the cutoff. An absent or invalid anchor keeps its fallback.
@@ -2844,33 +2653,6 @@ func staleEndOnlyFinal(ev *stt.SpeechEvent, cutoff time.Time) bool {
 	}
 	end := *ev.SpeechEndTime
 	return end > 0 && !math.IsInf(end, 0) && unixSecondsToTime(end).Before(cutoff)
-}
-
-func (a *AgentActivity) shouldDropInterimTranscriptBeforeAgentSpeechEnd(ev *stt.SpeechEvent) bool {
-	if a.adaptiveInterruptionActive() {
-		return false
-	}
-	if a == nil || ev == nil || len(ev.Alternatives) == 0 {
-		return false
-	}
-	alternative := ev.Alternatives[0]
-	if alternative.StartTime <= 0 || alternative.StartTime == alternative.EndTime {
-		return false
-	}
-	a.userTurnMu.Lock()
-	ignoreUntil := a.ignoreUserTranscriptUntil
-	if ignoreUntil.IsZero() || a.userSpeechStartedAt.IsZero() {
-		a.userTurnMu.Unlock()
-		return false
-	}
-	transcriptStart := a.userSpeechStartedAt.Add(time.Duration(alternative.StartTime * float64(time.Second)))
-	if transcriptStart.Before(ignoreUntil) {
-		a.userTurnMu.Unlock()
-		return true
-	}
-	a.ignoreUserTranscriptUntil = time.Time{}
-	a.userTurnMu.Unlock()
-	return false
 }
 
 func (a *AgentActivity) finalTranscriptTiming(finalTranscriptAt time.Time) (*float64, *float64, float64, bool) {
@@ -2915,7 +2697,7 @@ func (a *AgentActivity) realtimeUserTranscriptionEnabled() bool {
 	return ok && capabilities.RealtimeCapabilities().UserTranscription
 }
 
-func (a *AgentActivity) interruptByAudioActivity(reason string, key string, value any, ignoreUserTranscriptUntil time.Time) {
+func (a *AgentActivity) interruptByAudioActivity(reason string, key string, value any) {
 	if a == nil {
 		return
 	}
@@ -2925,7 +2707,7 @@ func (a *AgentActivity) interruptByAudioActivity(reason string, key string, valu
 	if a.audioActivityInterruptionDisabled(time.Now()) {
 		return
 	}
-	if a.pauseSpeechForFalseInterruption(ignoreUserTranscriptUntil, reason) {
+	if a.pauseSpeechForFalseInterruption(reason) {
 		return
 	}
 	if handles, err := a.interruptHandles(false, false); err != nil {
@@ -2936,19 +2718,12 @@ func (a *AgentActivity) interruptByAudioActivity(reason string, key string, valu
 	}
 }
 
-func (a *AgentActivity) pauseSpeechForFalseInterruption(ignoreUserTranscriptUntil time.Time, trigger ...string) bool {
+func (a *AgentActivity) pauseSpeechForFalseInterruption(trigger string) bool {
 	if a == nil || a.Session == nil {
 		return false
 	}
 	opts := a.Session.Options
-	if !a.pauseCurrentSpeechForFalseInterruption(time.Duration(opts.FalseInterruptionTimeout*float64(time.Second)), true, false, trigger...) {
-		return false
-	}
-	if ignoreUserTranscriptUntil.IsZero() {
-		ignoreUserTranscriptUntil = time.Now()
-	}
-	a.holdUserTranscriptsUntil(ignoreUserTranscriptUntil)
-	return true
+	return a.pauseCurrentSpeechForFalseInterruption(time.Duration(opts.FalseInterruptionTimeout*float64(time.Second)), true, false, trigger)
 }
 
 func (a *AgentActivity) pauseThinkingSpeechForFalseInterruption() bool {
@@ -3019,7 +2794,7 @@ func (a *AgentActivity) pauseCurrentSpeechForFalseInterruption(timeout time.Dura
 	return true
 }
 
-// Caller holds userTurnMu. Held events are drained before the next onset.
+// Caller holds userTurnMu.
 func (a *AgentActivity) hasPendingUserTextLocked() bool {
 	return a.pendingUserTranscriptPresent || strings.TrimSpace(a.pendingInterimTranscript) != "" || strings.TrimSpace(a.pendingPreflightTranscript) != ""
 }
@@ -3112,47 +2887,7 @@ func (a *AgentActivity) resumeFalseInterruptionFor(paused *pausedSpeechInfo, tim
 	}
 	a.falseInterruptionTimer = nil
 	a.falseInterruptionMu.Unlock()
-
-	// STT-first: user speech that arrives while the agent is talking is buffered in
-	// heldSTTEvents and is otherwise only flushed on a real interruption. When the barge-in
-	// resolves here as a false interruption, a genuine (non-short) utterance would be silently
-	// discarded. Commit it instead so we don't resume over the user.
-	//
-	// Evidence before decision: with timeout 0 (agent thinking) this fires the instant
-	// speech ends, while the segment's Recognize round-trip (~300-450ms) is still in
-	// flight — judging heldSTTEvents now sees an empty buffer and resumes over a user who
-	// said something real (test8's lost text_len:15). If the last segment ended but no
-	// transcript has landed yet, wait once for it before judging.
-	if !paused.awaitedTranscript && a.recognizePendingForLastTurn() {
-		paused.awaitedTranscript = true
-		a.falseInterruptionMu.Lock()
-		if a.pausedSpeech == nil {
-			a.pausedSpeech = paused
-			if a.falseInterruptionTimer != nil {
-				a.falseInterruptionTimer.Stop()
-			}
-			a.armFalseInterruptionTimerLocked(paused, 500*time.Millisecond)
-			a.falseInterruptionMu.Unlock()
-			a.speechBoundaryMu.Unlock()
-			return
-		}
-		// a new pause raced in; let its own lifecycle decide
-		a.falseInterruptionMu.Unlock()
-		a.speechBoundaryMu.Unlock()
-		return
-	}
-	a.speechBoundaryMu.Unlock()
-	if a.commitHeldBargeIn() {
-		return
-	}
-	a.speechBoundaryMu.Lock()
 	defer a.speechBoundaryMu.Unlock()
-	a.falseInterruptionMu.Lock()
-	stale := a.userTurnSeq != speechSeq || a.falseInterruptionTimerSeq != timerSeq || a.pausedSpeech != nil
-	a.falseInterruptionMu.Unlock()
-	if stale || a.isUserSpeaking() {
-		return
-	}
 
 	resumed := false
 	controller := a.Session.AudioOutputController()
@@ -3166,7 +2901,7 @@ func (a *AgentActivity) resumeFalseInterruptionFor(paused *pausedSpeechInfo, tim
 		a.Session.UpdateAgentState(paused.agentState)
 		a.speechBoundaryMu.Lock()
 		a.falseInterruptionMu.Lock()
-		stale = a.userTurnSeq != speechSeq || a.falseInterruptionTimerSeq != timerSeq || a.pausedSpeech != nil
+		stale := a.userTurnSeq != speechSeq || a.falseInterruptionTimerSeq != timerSeq || a.pausedSpeech != nil
 		a.falseInterruptionMu.Unlock()
 		if stale || a.isUserSpeaking() {
 			return
@@ -3190,50 +2925,6 @@ func (a *AgentActivity) resumeFalseInterruptionFor(paused *pausedSpeechInfo, tim
 	}
 	a.Session.Logger().Infow("false_interruption.resolved", "resumed", resumed)
 	a.Session.EmitAgentFalseInterruption(AgentFalseInterruptionEvent{Resumed: resumed})
-}
-
-// commitHeldBargeIn processes user speech buffered in heldSTTEvents while the agent was
-// speaking, when a false interruption resolves. It returns true (caller must skip the resume)
-// only when the buffer holds a real, non-short utterance; short/empty buffers return false so
-// the sentence resumes as before. On commit it un-pauses output and stops holding so the
-// replayed OnFinalTranscript is processed (not re-parked) and drives the interrupt + reply,
-// exactly like a genuine barge-in.
-func (a *AgentActivity) commitHeldBargeIn() bool {
-	if a == nil || a.Session == nil {
-		return false
-	}
-	a.userTurnMu.Lock()
-	if !a.adaptiveInterruptionActive() {
-		a.heldSTTEvents = slices.DeleteFunc(a.heldSTTEvents, func(ev *stt.SpeechEvent) bool {
-			return ev != nil && ev.Type == stt.SpeechEventFinalTranscript && staleEndOnlyFinal(ev, a.endOnlyTranscriptCutoff)
-		})
-	}
-	var b strings.Builder
-	for _, ev := range a.heldSTTEvents {
-		if ev == nil || ev.Type != stt.SpeechEventFinalTranscript || len(ev.Alternatives) == 0 {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(ev.Alternatives[0].Text)
-	}
-	heldText := strings.TrimSpace(b.String())
-	a.userTurnMu.Unlock()
-	if heldText == "" || a.shortInterruptionTranscript(heldText) {
-		return false
-	}
-
-	a.Session.Logger().Infow("false_interruption.commit_held_barge_in", "transcript", heldText)
-	if controller := a.Session.AudioOutputController(); controller != nil && controller.CanPauseAudioOutput() {
-		controller.ResumeAudioOutput()
-	}
-	a.userTurnMu.Lock()
-	a.holdSTTWhileAgentSpeaking = false
-	a.ignoreUserTranscriptUntil = time.Time{}
-	a.userTurnMu.Unlock()
-	a.flushHeldSTTEvents()
-	return true
 }
 
 func (a *AgentActivity) cancelPausedFalseInterruption(interrupt bool) *pausedSpeechInfo {
@@ -3535,7 +3226,6 @@ collect:
 	a.pendingInterimTranscript = ""
 	a.pendingInterimLanguage = ""
 	a.pendingInterimSpeakerID = ""
-	a.pendingInterimConfidence = 0
 	a.pendingPreflightTranscript = ""
 	a.pendingPreflightConfidence = 0
 	a.userTurnStartedAt = time.Time{}
@@ -3722,9 +3412,6 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		a.cancelPreemptiveGeneration()
 		a.resetPreemptiveGenerationCount()
 		a.Session.Logger().Warnw("skipping reply to user input, current speech generation cannot be interrupted", nil, "userInput", info.NewTranscript)
-		if a.Session != nil && a.Session.Options.RecordUncommittedTranscript {
-			a.recordTranscriptOnlyUserMessage(info.NewTranscript, info.TranscriptConfidence)
-		}
 		return nil, nil
 	}
 	if a.shouldSkipShortInterruption(currentSpeech, info.NewTranscript) {
@@ -3737,8 +3424,6 @@ func (a *AgentActivity) completeUserTurn(ctx context.Context, info EndOfTurnInfo
 		if a.Session != nil && a.Session.isClosing() {
 			newMsg.Metrics = metricsReportFromEndOfTurn(info, 0, a.Session.STT)
 			a.commitUserMessage(newMsg)
-		} else if a.Session != nil && a.Session.Options.RecordUncommittedTranscript {
-			a.recordTranscriptOnlyUserMessage(info.NewTranscript, info.TranscriptConfidence)
 		}
 		return nil, nil
 	}
@@ -4021,13 +3706,6 @@ func (a *AgentActivity) maybeStartPreemptiveGeneration(transcript string, confid
 	if !opts.PreemptiveGeneration || !a.hasLLMModel() || mode == TurnDetectionModeManual || mode == TurnDetectionModeRealtimeLLM {
 		return
 	}
-	a.falseInterruptionMu.Lock()
-	pausedForFalseInterruption := a.pausedSpeech != nil
-	a.falseInterruptionMu.Unlock()
-	if pausedForFalseInterruption && a.shortInterruptionTranscript(transcript) {
-		// paused + short barge-in -> let the false-interruption resume the sentence, don't pre-generate a reply
-		return
-	}
 	a.queueMu.Lock()
 	schedulingPaused := a.schedulingPaused || a.schedulingDraining
 	currentSpeech := a.currentSpeech
@@ -4227,31 +3905,11 @@ func stampUserSpeechStart(chatCtx *llm.ChatContext, msg *llm.ChatMessage) {
 	msg.CreatedAt = at
 }
 
-func (a *AgentActivity) recordTranscriptOnlyUserMessage(transcript string, confidence float64) {
-	transcript = strings.TrimSpace(transcript)
-	if transcript == "" {
-		return
-	}
-	chatCtxMu := a.Agent.chatContextMutex()
-	chatCtxMu.Lock()
-	defer chatCtxMu.Unlock()
-	if a.Agent.ChatCtx == nil {
-		a.Agent.ChatCtx = llm.NewChatContext()
-	}
-	a.Agent.ChatCtx.Append(&llm.ChatMessage{
-		Role:                 llm.ChatRoleUser,
-		Content:              []llm.ChatContent{{Text: transcript}},
-		TranscriptConfidence: &confidence,
-		CreatedAt:            time.Now(),
-		TranscriptOnly:       true,
-	})
-}
-
-func (a *AgentActivity) ownedByCommittedTurnLocked(speechSeq uint64, held bool) bool {
+func (a *AgentActivity) ownedByCommittedTurnLocked(speechSeq uint64, heldOrPlaying bool) bool {
 	if speechSeq == 0 || speechSeq != a.committedSpeechSeq {
 		return false
 	}
-	if held || a.lateFinalPendingSeq == speechSeq {
+	if heldOrPlaying || a.lateFinalPendingSeq == speechSeq {
 		return true
 	}
 	a.queueMu.Lock()
@@ -4332,7 +3990,6 @@ func (a *AgentActivity) clearPendingUserTurnLocked() []sttTraceEvent {
 	a.pendingInterimTranscript = ""
 	a.pendingInterimLanguage = ""
 	a.pendingInterimSpeakerID = ""
-	a.pendingInterimConfidence = 0
 	a.pendingPreflightTranscript = ""
 	a.pendingPreflightConfidence = 0
 	a.userTurnStartedAt = time.Time{}
@@ -4354,12 +4011,6 @@ func (a *AgentActivity) notifyUserTurnUpdated() {
 	}
 }
 
-func (a *AgentActivity) setInterimCommittedTurn(v bool) {
-	a.userTurnMu.Lock()
-	a.interimCommittedTurn = v
-	a.userTurnMu.Unlock()
-}
-
 func (a *AgentActivity) pendingFinalEndOfTurnInfo() EndOfTurnInfo {
 	a.userTurnMu.Lock()
 	defer a.userTurnMu.Unlock()
@@ -4376,25 +4027,6 @@ func (a *AgentActivity) pendingFinalEndOfTurnInfo() EndOfTurnInfo {
 			TranscriptionDelaySet: a.pendingTranscriptionDelaySet,
 			StartedSpeakingAt:     a.pendingStartedSpeakingAt,
 			StoppedSpeakingAt:     a.pendingStoppedSpeakingAt,
-		}
-	case a.Session != nil && a.Session.Options.CommitOnInterimWhenNoFinal && a.pendingInterimTranscript != "":
-		// No STT final yet: fall back to the latest interim so VAD end-of-speech
-		// still bounds the wait to the endpointing delay instead of blocking on the
-		// STT provider's final latency (see CommitOnInterimWhenNoFinal). Default the
-		// confidence to 1 when the provider didn't report one for the interim, same
-		// as the manual-commit interim fallback above, so a zero/unset interim
-		// confidence never trips rejectsZeroConfidenceTranscript in completeUserTurn.
-		interimConfidence := a.pendingInterimConfidence
-		if interimConfidence <= 0 {
-			interimConfidence = 1
-		}
-		info = EndOfTurnInfo{
-			NewTranscript:        a.pendingInterimTranscript,
-			Language:             a.pendingInterimLanguage,
-			TranscriptConfidence: interimConfidence,
-			StartedSpeakingAt:    a.pendingStartedSpeakingAt,
-			StoppedSpeakingAt:    a.pendingStoppedSpeakingAt,
-			FromInterimFallback:  true,
 		}
 	}
 	info.endpointingNotBefore = a.syntheticEOUNotBefore
@@ -4683,7 +4315,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		endpointingDelay := minDelay
 		negative := false
 
-		if _, ok := a.Agent.TurnDetector.(TextTurnDetector); ok && a.Agent.TurnDetector.Capabilities().Input == TurnDetectorInputText && info.NewTranscript != "" && !(flushStream != nil && info.FromInterimFallback) && a.turnDetectionMode() != TurnDetectionModeManual && detectorSupportsLanguage(a.Agent.TurnDetector, info.Language) {
+		if _, ok := a.Agent.TurnDetector.(TextTurnDetector); ok && a.Agent.TurnDetector.Capabilities().Input == TurnDetectorInputText && info.NewTranscript != "" && a.turnDetectionMode() != TurnDetectionModeManual && detectorSupportsLanguage(a.Agent.TurnDetector, info.Language) {
 			// Predict end of turn
 			chatCtx := a.RetrieveChatCtx().Copy()
 			chatCtx.Append(&llm.ChatMessage{
@@ -4745,7 +4377,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 				if a.userTurnSeq != turnSeq || ctx.Err() != nil || !a.sttFlushRequested.CompareAndSwap(false, true) {
 					return false
 				}
-				if info.eouSource == "vad" && !info.FromInterimFallback && info.NewTranscript == "" && validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt) {
+				if info.eouSource == "vad" && info.NewTranscript == "" && validSpeechTiming(info.StartedSpeakingAt, info.StoppedSpeakingAt) {
 					segment.info.StartedSpeakingAt, segment.info.StoppedSpeakingAt = info.StartedSpeakingAt, info.StoppedSpeakingAt
 					a.userTurnMu.Lock()
 					if !a.pendingUserTranscriptPresent && !a.sttTraceClosed {
@@ -4822,11 +4454,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 				}
 				if suffix := strings.TrimSpace(a.pendingInterimTranscript); suffix != "" {
 					info.NewTranscript += " " + suffix
-					info.FromInterimFallback = true
 				}
-			}
-			if info.FromInterimFallback {
-				a.interimCommittedTurn = true
 			}
 			if vadTurn && !a.syntheticEOU {
 				a.committedSpeechSeq = turnSeq

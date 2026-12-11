@@ -66,7 +66,7 @@ func TestAdaptiveInterruptionWaitsForDetectorAfterStartCooldown(t *testing.T) {
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	activity.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, SpeechDuration: 0.6, Speaking: true})
 	if stream.started != 1 || current.IsInterrupted() || activity.pausedSpeech != nil {
@@ -99,7 +99,7 @@ func TestAdaptiveInterruptionFailureRestoresVADAndHeldTranscript(t *testing.T) {
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnVADInferenceDone(&vad.VADEvent{Type: vad.VADEventInferenceDone, SpeechDuration: 0.6, Speaking: true})
 	if !current.IsInterrupted() {
 		t.Fatal("VAD did not interrupt after detector failure")
@@ -118,7 +118,7 @@ func TestAdaptiveInterruptionStartCooldownStillResumesFalsePause(t *testing.T) {
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now())
+	activity.onAgentSpeechStarted(time.Now())
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
 	activity.falseInterruptionMu.Lock()
@@ -140,7 +140,7 @@ func TestAdaptiveLateBargeInWithoutTranscriptResumesPlayback(t *testing.T) {
 	current := NewSpeechHandle(true, DefaultInputDetails())
 	activity.currentSpeech = current
 	t.Cleanup(func() { activity.cancelFalseInterruptionTimer(); current.MarkDone(); activity.Stop() })
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
 	if output.pauseCount != 0 {
@@ -176,7 +176,7 @@ func TestAdaptiveLateBargeInTranscriptCommitsWithoutFalseResume(t *testing.T) {
 	current := NewSpeechHandle(true, DefaultInputDetails())
 	a.currentSpeech = current
 	t.Cleanup(func() { a.cancelFalseInterruptionTimer(); current.MarkDone(); a.Stop() })
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
 	started := a.userSpeechStartedAt
@@ -239,7 +239,7 @@ func TestAdaptiveBackchannelDoesNotAdvanceEndpointing(t *testing.T) {
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	userEvents := session.UserInputTranscribedEvents()
 	activity.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "uh huh", Confidence: 0.9}}})
@@ -289,7 +289,7 @@ func TestAdaptiveDetectorVerdictInterruptsCurrentSpeech(t *testing.T) {
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	pipeline := &PipelineAgent{session: session}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -338,7 +338,7 @@ func TestAdaptiveAgentSpeechEndReleasesUnresolvedUserTurn(t *testing.T) {
 	session.activity = activity
 	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent)}
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
 	activity.onAgentSpeechEnded(time.Now())
@@ -500,7 +500,7 @@ func TestAdaptiveAgentEndedUsageIsNotBackchannel(t *testing.T) {
 func TestAdaptiveBackchannelClosesUserTurn(t *testing.T) {
 	activity, recorder := newBackchannelTurnActivity(t)
 	base := time.Now().Add(-30 * time.Second)
-	activity.armBackchannelBoundary(base)
+	activity.onAgentSpeechStarted(base)
 	var starts, ends []time.Time
 	for _, offset := range []time.Duration{15157 * time.Millisecond, 18464 * time.Millisecond} {
 		started := timeToUnixSeconds(base.Add(offset))
@@ -620,7 +620,7 @@ func newBackchannelTurnActivity(t *testing.T) (*AgentActivity, *tracetest.SpanRe
 	session.activity = activity
 	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent)}
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	return activity, recorder
 }
 

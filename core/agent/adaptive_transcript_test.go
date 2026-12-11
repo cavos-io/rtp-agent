@@ -37,7 +37,7 @@ func newAdaptiveTranscriptActivity(t *testing.T) *AgentActivity {
 
 func TestAdaptiveAgentSpeechDoesNotGateWithoutOverlap(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	if a.holdSTTWhileAgentSpeaking {
 		t.Fatal("agent speech alone enabled transcript gate")
 	}
@@ -97,7 +97,7 @@ func timedGateEvent(id string, received float64, end *float64) *stt.SpeechEvent 
 func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	base := time.Now().Add(-10 * time.Second)
-	a.armBackchannelBoundary(base)
+	a.onAgentSpeechStarted(base)
 	if !a.startAdaptiveOverlap(base.Add(2*time.Second), nil) || !a.holdSTTWhileAgentSpeaking {
 		t.Fatal("overlap did not gate")
 	}
@@ -105,7 +105,7 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	if !a.startAdaptiveOverlap(base.Add(3*time.Second), nil) {
 		t.Fatal("next overlap did not rearm")
 	}
-	a.armBackchannelBoundary(base)
+	a.onAgentSpeechStarted(base)
 	if a.startAdaptiveOverlap(base.Add(500*time.Millisecond), nil) {
 		t.Fatal("historical cooldown overlap used detector")
 	}
@@ -117,7 +117,7 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 func TestAdaptiveUntimedReleaseKeepsReceiptAndUserSpeech(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	a.Session.Options.TurnDetection = TurnDetectionModeSTT
-	a.armBackchannelBoundary(unixSecondsToTime(2))
+	a.onAgentSpeechStarted(unixSecondsToTime(2))
 	a.holdSTTWhileAgentSpeaking = true
 	events := a.Session.UserInputTranscribedEvents()
 	old, recent := timedGateEvent("old", 8, nil), timedGateEvent("please stop", 9.5, nil)
@@ -147,7 +147,7 @@ func TestAdaptiveUntimedReleaseKeepsReceiptAndUserSpeech(t *testing.T) {
 
 func TestAdaptiveUngatedFinalRestoresVAD(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	a.OnFinalTranscript(timedGateEvent("late", timeToUnixSeconds(time.Now()), nil))
 	if a.audioActivityInterruptionDisabled(time.Now()) {
 		t.Fatal("ungated final did not restore VAD")
@@ -257,7 +257,7 @@ func TestAdaptiveTranscriptReferenceScenario(t *testing.T) {
 				a.OnInterruption(verdict)
 			}
 		case "start":
-			a.armBackchannelBoundary(unixSecondsToTime(c.Agent))
+			a.onAgentSpeechStarted(unixSecondsToTime(c.Agent))
 		case "rearm":
 			a.holdSTTWhileAgentSpeaking = false
 			a.startAdaptiveOverlap(unixSecondsToTime(c.Resolved), nil)
@@ -351,7 +351,7 @@ func TestAdaptiveAgentStartsDuringUserSpeechAcceptsOverlapVerdict(t *testing.T) 
 	a.setSpeaking(true)
 	a.userSpeechStartedAt = time.Now().Add(-time.Second)
 	agentStart := time.Now()
-	a.armBackchannelBoundary(agentStart)
+	a.onAgentSpeechStarted(agentStart)
 	if !a.onOverlapSpeechEnded(OverlappingSpeechEvent{OverlapStartedAt: &agentStart, DetectedAt: agentStart.Add(time.Second), IsInterruption: true}) {
 		t.Fatal("valid overlap starting at agent playout was rejected against earlier user onset")
 	}
@@ -389,7 +389,7 @@ func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
 			a.Session.Options.MinEndpointingDelay = 60
 			a.Session.Options.MaxEndpointingDelay = 60
 			base := time.Now().Add(-10 * time.Second)
-			a.armBackchannelBoundary(base)
+			a.onAgentSpeechStarted(base)
 			start := timeToUnixSeconds(base.Add(2 * time.Second))
 			a.OnSTTStartOfSpeech(&stt.SpeechEvent{SpeechStartTime: &start})
 			end := base.Add(2500 * time.Millisecond)

@@ -30,7 +30,7 @@ func TestAdaptiveInterruptionConfigOptIn(t *testing.T) {
 		t.Fatal("env address/dump directory did not reach detector")
 	}
 	session := agent.NewAgentSession(agent.NewAgent("test"), nil, opts)
-	if session.Options.AECWarmupDuration != 0 || !session.Options.AECWarmupDurationSet || session.Options.HalfDuplexSTTWhileSpeaking || !session.Options.AllowInterruptions {
+	if session.Options.AECWarmupDuration != 0 || !session.Options.AECWarmupDurationSet || !session.Options.AllowInterruptions {
 		t.Fatalf("invalid effective session options: %+v", session.Options)
 	}
 	// No connection is opened until the session actually starts its stream.

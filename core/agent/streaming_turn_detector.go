@@ -116,29 +116,6 @@ func (r *AudioTurnResult) RecordInferenceTiming(stream TurnDetectorStream, first
 	}
 }
 
-// WrappedTextTurnDetector adapts a legacy custom text detector without changing
-// its prediction, optional language support, or optional threshold behavior.
-type WrappedTextTurnDetector struct{ TextTurnDetector }
-
-func WrapTextTurnDetector(d TextTurnDetector) *WrappedTextTurnDetector {
-	return &WrappedTextTurnDetector{d}
-}
-func (*WrappedTextTurnDetector) Capabilities() TurnDetectorCapabilities {
-	return TurnDetectorCapabilities{Input: TurnDetectorInputText}
-}
-func (d *WrappedTextTurnDetector) UnlikelyThreshold(language string) (float64, bool) {
-	if p, ok := d.TextTurnDetector.(turnDetectorThreshold); ok {
-		return p.UnlikelyThreshold(language)
-	}
-	return .5, true
-}
-func (d *WrappedTextTurnDetector) SupportsLanguage(language string) bool {
-	if p, ok := d.TextTurnDetector.(interface{ SupportsLanguage(string) bool }); ok {
-		return p.SupportsLanguage(language)
-	}
-	return true
-}
-
 func validateTurnDetector(d TurnDetector, v vad.VAD) error {
 	if d == nil {
 		return nil
@@ -150,9 +127,6 @@ func validateTurnDetector(d TurnDetector, v vad.VAD) error {
 	case TurnDetectorInputText:
 		if _, ok := d.(TextTurnDetector); !ok {
 			return errors.New("text turn detector lacks PredictEndOfTurn")
-		}
-		if w, ok := d.(*WrappedTextTurnDetector); ok && isNilAgentToolValue(w.TextTurnDetector) {
-			return errors.New("nil wrapped text turn detector")
 		}
 	case TurnDetectorInputAudio:
 		if _, ok := d.(StreamingTurnDetector); !ok {

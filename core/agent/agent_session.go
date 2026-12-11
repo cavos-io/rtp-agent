@@ -114,14 +114,6 @@ type AgentSessionOptions struct {
 	MaxUnrecoverableErrorsSet                bool
 	MockTools                                map[string]MockToolFunc
 
-	HalfDuplexSTTWhileSpeaking bool
-	STTResumeCooldown          float64
-	STTResumeCooldownSet       bool
-
-	CommitOnInterimWhenNoFinal bool
-
-	RecordUncommittedTranscript bool
-
 	STTRecoveryFactory STTRecoveryFactory
 }
 
@@ -1408,9 +1400,6 @@ func withAgentSessionOptionDefaults(opts AgentSessionOptions) AgentSessionOption
 	if !opts.MaxUnrecoverableErrorsSet && opts.MaxUnrecoverableErrors == 0 {
 		opts.MaxUnrecoverableErrors = 3
 	}
-	if !opts.STTResumeCooldownSet && opts.STTResumeCooldown == 0 {
-		opts.STTResumeCooldown = 0.3
-	}
 	return opts
 }
 
@@ -2278,9 +2267,6 @@ func (s *AgentSession) shouldSilenceInputAudio() bool {
 	if muted {
 		return true
 	}
-	if activity.sttSilencedWhileAgentSpeaking(time.Now()) {
-		return true
-	}
 	return discard && activity.uninterruptibleSpeechActive()
 }
 
@@ -2886,7 +2872,7 @@ func (s *AgentSession) updateAgentState(state AgentState, spanCtx context.Contex
 	// Starting audible speech can release a held transcript during the cooldown.
 	// Replay calls back into the session and must run outside its mutex.
 	if state == AgentStateSpeaking && activity != nil {
-		activity.armBackchannelBoundary(nowTime)
+		activity.onAgentSpeechStarted(nowTime)
 	}
 	if endedSpeakingSpan != nil {
 		endedSpeakingSpan.End()

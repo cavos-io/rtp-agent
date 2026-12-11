@@ -77,18 +77,11 @@ func TestSmartTurnV32Inference(t *testing.T) {
 		if maxError > 2e-4 {
 			t.Fatalf("feature difference %g", maxError)
 		}
-		result, err := d.PredictEndpoint(context.Background(), samples)
-		if err != nil {
-			t.Fatal(err)
-		}
 		identical, err := runner.RunSmartTurnONNX(context.Background(), tc.Features)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("identical features Go=%g Python=%g; own feature max error=%g", identical, tc.Probability, maxError)
-		if math.Abs(result.Probability-tc.Probability) > 2e-4 {
-			t.Fatalf("probability Go=%g Python=%g", result.Probability, tc.Probability)
-		}
 		stream, err := d.Stream(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -109,14 +102,19 @@ func TestSmartTurnV32Inference(t *testing.T) {
 		if err := stream.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if streamed.Probability != result.Probability || streamed.IsComplete != (result.Prediction == SmartTurnComplete) {
-			t.Fatalf("stream=%+v batch=%+v", streamed, result)
+		if math.Abs(streamed.Probability-tc.Probability) > 2e-4 || streamed.IsComplete != (streamed.Probability > 0.5) {
+			t.Fatalf("stream=%+v Python probability=%g", streamed, tc.Probability)
 		}
-		t.Logf("samples=%d silence=%v feature_max_error=%g probability=%g", tc.Samples, tc.Silence, maxError, result.Probability)
+		t.Logf("samples=%d silence=%v feature_max_error=%g probability=%g", tc.Samples, tc.Silence, maxError, streamed.Probability)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := d.Stream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := d.PredictEndpoint(ctx, nil); !errors.Is(err, context.Canceled) {
+	if _, err := stream.Predict(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation %v", err)
 	}
 }

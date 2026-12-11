@@ -118,9 +118,9 @@ func TestPipelineAgentVADIgnoresEventsAfterCancellation(t *testing.T) {
 	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
 	pipeline := NewPipelineAgent(nil, nil, nil, nil, nil)
 	pipeline.session = session
-	pipeline.ctx, pipeline.cancel = context.WithCancel(context.Background())
-	pipeline.rootCtx = pipeline.ctx
-	pipeline.cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	pipeline.ctx, pipeline.rootCtx = ctx, ctx
+	cancel()
 	stream := &fakePipelineRecognizeStream{}
 	pipeline.sttStream = stream
 	pipeline.vadLoop(&fakePipelineVADStream{events: []*vad.VADEvent{{Type: vad.VADEventEndOfSpeech}}})

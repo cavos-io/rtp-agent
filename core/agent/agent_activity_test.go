@@ -713,7 +713,7 @@ func TestAgentActivityPendingFinalKeepsFirstSpeechStartAcrossVADBursts(t *testin
 
 func TestAgentActivityOnStartOfSpeechPausesThinkingSpeech(t *testing.T) {
 	agent := NewAgent("test")
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive,
 		ResumeFalseInterruption:    true,
 		ResumeFalseInterruptionSet: true,
 	})
@@ -725,6 +725,7 @@ func TestAgentActivityOnStartOfSpeechPausesThinkingSpeech(t *testing.T) {
 	session.agentState = AgentStateListening
 	falseInterruptions := session.AgentFalseInterruptionEvents()
 
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
 
 	if audioOutput.pauseCount != 1 {
@@ -778,180 +779,16 @@ func TestAgentActivityFalseInterruptionReleasesOutputWhenSpeechCannotResume(t *t
 	}
 }
 
-func TestAgentActivityResumeFalseInterruptionCommitsHeldBargeIn(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:              TurnDetectionModeVAD,
-		ResumeFalseInterruption:    true,
-		ResumeFalseInterruptionSet: true,
-	})
-	session.agentState = AgentStateSpeaking
-	audioOutput := &recordingAudioOutputController{canPause: true}
-	session.SetAudioOutputController(audioOutput)
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	activity.pausedSpeech = &pausedSpeechInfo{handle: current, agentState: AgentStateSpeaking}
-	activity.holdSTTWhileAgentSpeaking = true
-	activity.heldSTTEvents = []*stt.SpeechEvent{{
-		Type:         stt.SpeechEventFinalTranscript,
-		Alternatives: []stt.SpeechData{{Text: "tanggal 15 Juli 2025", Confidence: 0.9}},
-	}}
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-
-	activity.resumeFalseInterruption()
-
-	if len(activity.heldSTTEvents) != 0 {
-		t.Fatalf("held STT events = %d, want flushed+committed on false-interruption resume", len(activity.heldSTTEvents))
-	}
-	select {
-	case ev := <-userTranscriptEvents:
-		if ev.Transcript != "tanggal 15 Juli 2025" {
-			t.Fatalf("committed transcript = %q, want held barge-in", ev.Transcript)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("held barge-in transcript was discarded on resume instead of committed")
-	}
-}
-
 // Regression for the resume/recognize race (test8's lost text_len:15): with timeout 0 the
 // false-interruption timer fires the instant speech ends, while the segment's Recognize is
 // still in flight. The resume must wait once for the transcript instead of judging an empty
 // buffer and resuming over the user.
-func TestAgentActivityResumeFalseInterruptionWaitsForPendingTranscript(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:              TurnDetectionModeVAD,
-		ResumeFalseInterruption:    true,
-		ResumeFalseInterruptionSet: true,
-	})
-	session.agentState = AgentStateSpeaking
-	audioOutput := &recordingAudioOutputController{canPause: true}
-	session.SetAudioOutputController(audioOutput)
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	activity.pausedSpeech = &pausedSpeechInfo{handle: current, agentState: AgentStateSpeaking}
-	activity.holdSTTWhileAgentSpeaking = true
-	// Speech just ended; Recognize has not returned yet — nothing held, nothing pending.
-	activity.userSpeechStoppedAt = time.Now()
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-
-	activity.resumeFalseInterruption()
-
-	if audioOutput.resumeCount != 0 {
-		t.Fatalf("ResumeAudioOutput calls = %d, want 0 while transcript still in flight", audioOutput.resumeCount)
-	}
-	activity.falseInterruptionMu.Lock()
-	deferred := activity.pausedSpeech
-	activity.falseInterruptionMu.Unlock()
-	if deferred == nil || !deferred.awaitedTranscript {
-		t.Fatal("resume did not defer for the in-flight transcript")
-	}
-
-	// The transcript lands; the re-armed resume fires and must commit it.
-	activity.userTurnMu.Lock()
-	activity.heldSTTEvents = []*stt.SpeechEvent{{
-		Type:         stt.SpeechEventFinalTranscript,
-		Alternatives: []stt.SpeechData{{Text: "jangan ditutup dulu ya", Confidence: 0.9}},
-	}}
-	activity.userTurnMu.Unlock()
-
-	activity.resumeFalseInterruption()
-
-	select {
-	case ev := <-userTranscriptEvents:
-		if ev.Transcript != "jangan ditutup dulu ya" {
-			t.Fatalf("committed transcript = %q, want the late-arriving barge-in", ev.Transcript)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("late transcript was discarded instead of committed after the deferral")
-	}
-}
-
 // Regression for test9: the user barges in, the transcript lands while the agent is still
 // speaking so it is parked, and then the user simply keeps talking. onStartOfSpeech used to
 // reach clearHeldUserTranscriptWindow() and nil the buffer, destroying a completed transcript
 // with no log. The new turn must commit the parked speech first.
-func TestAgentActivityStartOfSpeechCommitsHeldBargeIn(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:              TurnDetectionModeVAD,
-		ResumeFalseInterruption:    true,
-		ResumeFalseInterruptionSet: true,
-	})
-	session.agentState = AgentStateSpeaking
-	audioOutput := &recordingAudioOutputController{canPause: true}
-	session.SetAudioOutputController(audioOutput)
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	activity.pausedSpeech = &pausedSpeechInfo{handle: current, agentState: AgentStateSpeaking}
-	activity.holdSTTWhileAgentSpeaking = true
-	activity.heldSTTEvents = []*stt.SpeechEvent{{
-		Type:         stt.SpeechEventFinalTranscript,
-		Alternatives: []stt.SpeechData{{Text: "Ya, jadi gini, jadi gini. Bentar, bentar", Confidence: 0.9}},
-	}}
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-
-	// The user starts their next sentence before the false-interruption timer fires.
-	activity.onStartOfSpeech(nil, nil)
-
-	if len(activity.heldSTTEvents) != 0 {
-		t.Fatalf("held STT events = %d, want committed on the next start of speech", len(activity.heldSTTEvents))
-	}
-	select {
-	case ev := <-userTranscriptEvents:
-		if ev.Transcript != "Ya, jadi gini, jadi gini. Bentar, bentar" {
-			t.Fatalf("committed transcript = %q, want the held barge-in", ev.Transcript)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("held barge-in transcript was discarded by the next start of speech instead of committed")
-	}
-}
-
 // A bare backchannel grunted over the agent must still be dropped, so the agent does not
 // interrupt itself on "iya"/"oke". Guards against the fix above over-delivering.
-func TestAgentActivityStartOfSpeechDropsShortHeldBackchannel(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	agent.STT = &fakePipelineSTT{} // shortInterruptionTranscript only applies with an STT model
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:              TurnDetectionModeVAD,
-		ResumeFalseInterruption:    true,
-		ResumeFalseInterruptionSet: true,
-		MinInterruptionWords:       3,
-	})
-	session.agentState = AgentStateSpeaking
-	audioOutput := &recordingAudioOutputController{canPause: true}
-	session.SetAudioOutputController(audioOutput)
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	activity.pausedSpeech = &pausedSpeechInfo{handle: current, agentState: AgentStateSpeaking}
-	activity.holdSTTWhileAgentSpeaking = true
-	activity.heldSTTEvents = []*stt.SpeechEvent{{
-		Type:         stt.SpeechEventFinalTranscript,
-		Alternatives: []stt.SpeechData{{Text: "iya", Confidence: 0.9}},
-	}}
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-
-	activity.onStartOfSpeech(nil, nil)
-
-	select {
-	case ev := <-userTranscriptEvents:
-		t.Fatalf("committed transcript = %q, want a short backchannel to stay suppressed", ev.Transcript)
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
 func TestAgentActivityResumeFalseInterruptionKeepsResumeForNoise(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
@@ -1185,8 +1022,9 @@ func TestAgentActivityOverlapSpeechEndedIgnoresFalseInterruptionForEndpointing(t
 func TestAgentActivitySuppressesBackchannelOverlapDuringStartBoundary(t *testing.T) {
 	endpointing := &recordingActivityEndpointing{}
 	agent := NewAgent("test")
-	session := NewAgentSession(agent, nil, AgentSessionOptions{Endpointing: endpointing})
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive, Endpointing: endpointing})
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	session.activity = activity
 	events := session.OverlappingSpeechEvents()
 
@@ -1242,93 +1080,17 @@ func TestAgentActivityOnInterruptionCutsCurrentSpeech(t *testing.T) {
 	current.MarkDone()
 }
 
-func TestAgentActivityOnInterruptionPauseUsesOverlapTimestampForHeldTranscripts(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:               TurnDetectionModeVAD,
-		MinInterruptionDuration:     0.05,
-		FalseInterruptionTimeout:    0.01,
-		FalseInterruptionTimeoutSet: true,
-		ResumeFalseInterruption:     true,
-		ResumeFalseInterruptionSet:  true,
-	})
-	session.SetAudioOutputController(&recordingAudioOutputController{canPause: true})
-	session.agentState = AgentStateSpeaking
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	overlapStartedAt := time.Unix(200, 250_000_000)
-	detectedAt := overlapStartedAt.Add(750 * time.Millisecond)
-
-	activity.OnInterruption(OverlappingSpeechEvent{
-		IsInterruption:   true,
-		DetectedAt:       detectedAt,
-		OverlapStartedAt: &overlapStartedAt,
-	})
-
-	wantIgnoreUntil := overlapStartedAt.Add(-time.Second)
-	if !activity.ignoreUserTranscriptUntil.Equal(wantIgnoreUntil) {
-		t.Fatalf("ignoreUserTranscriptUntil = %v, want overlap start minus cooldown %v", activity.ignoreUserTranscriptUntil, wantIgnoreUntil)
-	}
-}
-
-func TestAgentActivityOnInterruptionFlushesHeldSTTWithOverlapCutoff(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		TurnDetection:              TurnDetectionModeVAD,
-		BackchannelBoundaryEnd:     0,
-		BackchannelBoundaryEndSet:  true,
-		MinInterruptionDuration:    0.05,
-		MinInterruptionDurationSet: true,
-	})
-	session.agentState = AgentStateSpeaking
-	activity := NewAgentActivity(agent, session)
-	activity.holdSTTWhileAgentSpeaking = true
-	activity.userSpeechStartedAt = time.Unix(100, 0)
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-	overlapStartedAt := activity.userSpeechStartedAt.Add(2 * time.Second)
-
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Type: stt.SpeechEventFinalTranscript,
-		Alternatives: []stt.SpeechData{{
-			Text:       "assistant overlap",
-			EndTime:    0.5,
-			Confidence: 0.9,
-		}},
-	})
-	if len(activity.heldSTTEvents) != 1 {
-		t.Fatalf("held STT events = %d, want 1 buffered while agent speaking", len(activity.heldSTTEvents))
-	}
-
-	activity.OnInterruption(OverlappingSpeechEvent{
-		IsInterruption:   true,
-		DetectedAt:       overlapStartedAt.Add(250 * time.Millisecond),
-		OverlapStartedAt: &overlapStartedAt,
-	})
-
-	if len(activity.heldSTTEvents) != 0 {
-		t.Fatalf("held STT events = %d, want flushed after interruption", len(activity.heldSTTEvents))
-	}
-	select {
-	case ev := <-userTranscriptEvents:
-		t.Fatalf("unexpected stale held transcript after interruption flush: %#v", ev)
-	default:
-	}
-}
-
 func TestAgentActivityHoldsPreflightTranscriptWhileAgentSpeaking(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive,
 		TurnDetection:              TurnDetectionModeVAD,
 		MinInterruptionDuration:    0.05,
 		MinInterruptionDurationSet: true,
 	})
 	session.agentState = AgentStateSpeaking
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	activity.holdSTTWhileAgentSpeaking = true
 	userTranscriptEvents := session.UserInputTranscribedEvents()
 
@@ -1370,12 +1132,13 @@ func TestAgentActivityHoldsSTTStartOfSpeechWhileAgentSpeaking(t *testing.T) {
 	endpointing := &recordingActivityEndpointing{}
 	agent := NewAgent("test")
 	agent.STT = &fakePipelineSTT{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive,
 		TurnDetection: TurnDetectionModeSTT,
 		Endpointing:   endpointing,
 	})
 	session.agentState = AgentStateSpeaking
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	activity.holdSTTWhileAgentSpeaking = true
 	startedAt := 123.4
 
@@ -1526,11 +1289,12 @@ func TestAgentActivityOnVADInferenceDonePausesFalseInterruption(t *testing.T) {
 func TestAgentActivityVADInferenceDoneIgnoresAfterBackchannelBoundaryExpires(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive,
 		TurnDetection:           TurnDetectionModeVAD,
 		MinInterruptionDuration: 0.05,
 	})
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	current := NewSpeechHandle(true, DefaultInputDetails())
 	activity.currentSpeech = current
 	defer current.MarkDone()
@@ -1548,7 +1312,7 @@ func TestAgentActivityVADInferenceDoneIgnoresAfterBackchannelBoundaryExpires(t *
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	activity.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	activity.OnVADInferenceDone(&vad.VADEvent{
 		Type:                  vad.VADEventInferenceDone,
 		SpeechDuration:        0.06,
@@ -1614,13 +1378,14 @@ func TestAgentActivityAudioInterruptionAppliesBeforeReturning(t *testing.T) {
 func TestAgentActivityVADInferenceDoneIgnoresWithoutBackchannelBoundaryStart(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive,
 		TurnDetection:               TurnDetectionModeVAD,
 		MinInterruptionDuration:     0.05,
 		BackchannelBoundaryStart:    0,
 		BackchannelBoundaryStartSet: true,
 	})
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 
 	current := NewSpeechHandle(true, DefaultInputDetails())
 	activity.currentSpeech = current
@@ -1637,7 +1402,7 @@ func TestAgentActivityVADInferenceDoneIgnoresWithoutBackchannelBoundaryStart(t *
 	activity.currentSpeech = current
 	defer current.MarkDone()
 	session.agentState = AgentStateSpeaking
-	activity.armBackchannelBoundary(time.Now())
+	activity.onAgentSpeechStarted(time.Now())
 	activity.OnVADInferenceDone(&vad.VADEvent{
 		Type:                  vad.VADEventInferenceDone,
 		SpeechDuration:        0.06,
@@ -2679,7 +2444,11 @@ func TestAgentActivityPipelineUsesActiveAgentChatContextLikeReference(t *testing
 			defer wg.Done()
 			<-start
 			for range turns {
-				activity.recordTranscriptOnlyUserMessage("overlap", 1)
+				activity.commitUserMessage(&llm.ChatMessage{
+					Role:           llm.ChatRoleUser,
+					Content:        []llm.ChatContent{{Text: "overlap"}},
+					TranscriptOnly: true,
+				})
 			}
 		}()
 		go func() {
@@ -3782,7 +3551,7 @@ func TestAgentActivityDropsFinalTranscriptBeforeAgentSpeechEnd(t *testing.T) {
 	userTranscriptEvents := session.UserInputTranscribedEvents()
 	startedAt := time.Unix(100, 0)
 	activity.userSpeechStartedAt = startedAt
-	activity.holdUserTranscriptsUntil(startedAt.Add(2 * time.Second))
+	activity.recordPlaybackEnd(startedAt.Add(2 * time.Second))
 
 	activity.OnFinalTranscript(&stt.SpeechEvent{
 		Alternatives: []stt.SpeechData{{
@@ -3830,7 +3599,7 @@ func TestAgentActivityHeldFinalTranscriptUsesReferenceEndCooldown(t *testing.T) 
 	userTranscriptEvents := session.UserInputTranscribedEvents()
 	startedAt := time.Unix(100, 0)
 	activity.userSpeechStartedAt = startedAt
-	activity.holdUserTranscriptsUntil(startedAt.Add(time.Second))
+	activity.recordPlaybackEnd(startedAt.Add(time.Second))
 
 	activity.OnFinalTranscript(&stt.SpeechEvent{
 		Alternatives: []stt.SpeechData{{
@@ -3887,7 +3656,7 @@ func TestAgentActivityAgentSpeechEndHoldsStaleFinalTranscript(t *testing.T) {
 	}
 }
 
-func TestAgentActivityBuffersFinalTranscriptWhileAgentSpeaking(t *testing.T) {
+func TestAgentActivityVADProcessesFinalTranscriptWhileAgentSpeaking(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
 	session := NewAgentSession(agent, nil, AgentSessionOptions{
@@ -3918,29 +3687,18 @@ func TestAgentActivityBuffersFinalTranscriptWhileAgentSpeaking(t *testing.T) {
 
 	select {
 	case ev := <-userTranscriptEvents:
-		t.Fatalf("transcript emitted while agent speaking: %#v", ev)
-	default:
-	}
-	if current.IsInterrupted() {
-		t.Fatal("current speech interrupted before held transcript flush")
-	}
-
-	session.UpdateAgentState(AgentStateListening)
-
-	select {
-	case ev := <-userTranscriptEvents:
 		if ev.Transcript != "after assistant" || !ev.IsFinal {
-			t.Fatalf("event = %#v, want final held transcript", ev)
+			t.Fatalf("event = %#v, want final transcript", ev)
 		}
 	case <-time.After(100 * time.Millisecond):
-		t.Fatal("UserInputTranscribedEvents did not receive held transcript after agent speech end")
+		t.Fatal("UserInputTranscribedEvents did not receive final transcript during agent speech")
 	}
 	if !activity.pendingUserTranscriptPresent || activity.pendingUserTranscript != "after assistant" {
-		t.Fatalf("pending transcript = %q/%v, want held transcript", activity.pendingUserTranscript, activity.pendingUserTranscriptPresent)
+		t.Fatalf("pending transcript = %q/%v, want final transcript", activity.pendingUserTranscript, activity.pendingUserTranscriptPresent)
 	}
 }
 
-func TestAgentActivityDropsInterimTranscriptBeforeAgentSpeechEnd(t *testing.T) {
+func TestAgentActivityStartOfSpeechClearsPlaybackCutoff(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
 	session := NewAgentSession(agent, nil, AgentSessionOptions{TurnDetection: TurnDetectionModeVAD})
@@ -3951,74 +3709,27 @@ func TestAgentActivityDropsInterimTranscriptBeforeAgentSpeechEnd(t *testing.T) {
 	defer current.MarkDone()
 	startedAt := time.Unix(100, 0)
 	activity.userSpeechStartedAt = startedAt
-	activity.holdUserTranscriptsUntil(startedAt.Add(2 * time.Second))
-
-	activity.OnInterimTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{
-			Text:      "stale interim",
-			StartTime: 0.25,
-			EndTime:   0.5,
-		}},
-	})
-
-	select {
-	case ev := <-userTranscriptEvents:
-		t.Fatalf("unexpected stale interim transcript event: %#v", ev)
-	default:
-	}
-	if current.IsInterrupted() {
-		t.Fatal("current speech was interrupted by stale interim transcript")
-	}
-
-	activity.OnInterimTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{
-			Text:      "new interim",
-			StartTime: 2.25,
-			EndTime:   2.5,
-		}},
-	})
-
-	select {
-	case ev := <-userTranscriptEvents:
-		if ev.Transcript != "new interim" || ev.IsFinal {
-			t.Fatalf("event = %#v, want non-final new interim", ev)
-		}
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("UserInputTranscribedEvents did not receive later interim transcript")
-	}
-}
-
-func TestAgentActivityStartOfSpeechClearsHeldTranscriptIgnoreWindow(t *testing.T) {
-	agent := NewAgent("test")
-	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{TurnDetection: TurnDetectionModeVAD})
-	activity := NewAgentActivity(agent, session)
-	userTranscriptEvents := session.UserInputTranscribedEvents()
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	defer current.MarkDone()
-	startedAt := time.Unix(100, 0)
-	activity.userSpeechStartedAt = startedAt
-	activity.holdUserTranscriptsUntil(startedAt.Add(time.Second))
+	activity.recordPlaybackEnd(startedAt.Add(2 * time.Second))
 
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
-	if !activity.ignoreUserTranscriptUntil.IsZero() {
-		t.Fatalf("ignoreUserTranscriptUntil = %v, want cleared after start of speech", activity.ignoreUserTranscriptUntil)
+	if !activity.endOnlyTranscriptCutoff.IsZero() {
+		t.Fatalf("endOnlyTranscriptCutoff = %v, want cleared after start of speech", activity.endOnlyTranscriptCutoff)
 	}
 
 	activity.userSpeechStartedAt = startedAt
-	activity.OnInterimTranscript(&stt.SpeechEvent{
+	activity.OnFinalTranscript(&stt.SpeechEvent{
 		Alternatives: []stt.SpeechData{{
-			Text:      "new speech",
-			StartTime: 0.25,
-			EndTime:   0.5,
+			Text:       "new speech",
+			Confidence: 0.9,
+			StartTime:  0.25,
+			EndTime:    0.5,
 		}},
 	})
 
 	select {
 	case ev := <-userTranscriptEvents:
-		if ev.Transcript != "new speech" || ev.IsFinal {
-			t.Fatalf("event = %#v, want non-final new speech", ev)
+		if ev.Transcript != "new speech" || !ev.IsFinal {
+			t.Fatalf("event = %#v, want final new speech", ev)
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("UserInputTranscribedEvents did not receive new speech after start reset")
@@ -5832,68 +5543,6 @@ func TestAgentActivityCommitUserTurnSkipsWhenCurrentSpeechCannotBeInterrupted(t 
 	}
 }
 
-func TestAgentActivityRecordUncommittedTranscriptWhenCurrentSpeechCannotBeInterrupted(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeManual
-	agent.LLM = &fakeGenerationLLM{stream: &fakeGenerationLLMStream{}}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{RecordUncommittedTranscript: true})
-	activity := NewAgentActivity(agent, session)
-	agent.activity = activity
-	session.activity = activity
-	activity.currentSpeech = NewSpeechHandle(false, DefaultInputDetails())
-
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "do not interrupt", Confidence: 0.9}},
-	})
-	if _, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{}); err != nil {
-		t.Fatalf("CommitUserTurn error = %v, want nil", err)
-	}
-
-	select {
-	case msg := <-agent.turns:
-		t.Fatalf("OnUserTurnCompleted called for non-interruptible current speech with %q", msg.TextContent())
-	case <-time.After(20 * time.Millisecond):
-	}
-	if agent.ChatCtx == nil || len(agent.ChatCtx.Items) != 1 {
-		t.Fatalf("ChatCtx.Items = %v, want exactly one transcript-only item", agent.ChatCtx.Items)
-	}
-	msg, ok := agent.ChatCtx.Items[0].(*llm.ChatMessage)
-	if !ok || !msg.TranscriptOnly || msg.TextContent() != "do not interrupt" {
-		t.Fatalf("recorded item = %#v, want TranscriptOnly user message %q", agent.ChatCtx.Items[0], "do not interrupt")
-	}
-}
-
-func TestAgentActivityRecordUncommittedTranscriptWhenSchedulingPaused(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeManual
-	agent.LLM = &fakeGenerationLLM{stream: &fakeGenerationLLMStream{}}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{RecordUncommittedTranscript: true})
-	activity := NewAgentActivity(agent, session)
-	agent.activity = activity
-	session.activity = activity
-	activity.schedulingPaused = true
-
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "paused turn", Confidence: 0.9}},
-	})
-	if _, err := activity.CommitUserTurn(context.Background(), CommitUserTurnOptions{}); err != nil {
-		t.Fatalf("CommitUserTurn error = %v, want nil", err)
-	}
-
-	select {
-	case msg := <-agent.turns:
-		t.Fatalf("OnUserTurnCompleted called while scheduling paused with %q", msg.TextContent())
-	case <-time.After(20 * time.Millisecond):
-	}
-	if agent.ChatCtx == nil || len(agent.ChatCtx.Items) != 1 {
-		t.Fatalf("ChatCtx.Items = %v, want exactly one transcript-only item", agent.ChatCtx.Items)
-	}
-	msg, ok := agent.ChatCtx.Items[0].(*llm.ChatMessage)
-	if !ok || !msg.TranscriptOnly || msg.TextContent() != "paused turn" {
-		t.Fatalf("recorded item = %#v, want TranscriptOnly user message %q", agent.ChatCtx.Items[0], "paused turn")
-	}
-}
-
 func TestAgentActivityCommitUserTurnInterruptsCurrentSpeechBeforeReply(t *testing.T) {
 	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
 	agent.TurnDetection = TurnDetectionModeManual
@@ -6919,113 +6568,6 @@ func TestAgentActivityVADEndOfSpeechWithoutFinalKeepsInterimTranscript(t *testin
 	}
 }
 
-func TestAgentActivityCommitOnInterimWhenNoFinalCommitsAfterEndpointingDelay(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeVAD
-	agent.VAD = &fakePipelineVAD{}
-	agent.STT = &fakePipelineSTT{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		MinEndpointingDelay:        0.01,
-		CommitOnInterimWhenNoFinal: true,
-	})
-	activity := NewAgentActivity(agent, session)
-	defer activity.Stop()
-	activity.speaking = true
-
-	activity.OnInterimTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "halo iya benar", Confidence: 0.8}},
-	})
-	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
-
-	select {
-	case msg := <-agent.turns:
-		if msg.TextContent() != "halo iya benar" {
-			t.Fatalf("turn message text = %q, want interim transcript", msg.TextContent())
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("CommitOnInterimWhenNoFinal did not commit the turn from the interim transcript within the endpointing delay")
-	}
-}
-
-func TestAgentActivityCommitOnInterimWhenNoFinalDisabledByDefault(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeVAD
-	agent.VAD = &fakePipelineVAD{}
-	agent.STT = &fakePipelineSTT{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{MinEndpointingDelay: 0.01})
-	activity := NewAgentActivity(agent, session)
-	defer activity.Stop()
-	activity.speaking = true
-
-	activity.OnInterimTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "halo iya benar", Confidence: 0.8}},
-	})
-	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
-
-	select {
-	case msg := <-agent.turns:
-		t.Fatalf("CommitOnInterimWhenNoFinal defaults to off: turn committed from interim %q, want no commit before a final", msg.TextContent())
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
-func TestAgentActivityCommitOnInterimWhenNoFinalIgnoresLateFinalForSameEpoch(t *testing.T) {
-	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 1)}
-	agent.TurnDetection = TurnDetectionModeVAD
-	agent.VAD = &fakePipelineVAD{}
-	agent.STT = &fakePipelineSTT{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		MinEndpointingDelay:        0.01,
-		CommitOnInterimWhenNoFinal: true,
-	})
-	activity := NewAgentActivity(agent, session)
-	defer activity.Stop()
-	activity.speaking = true
-
-	activity.OnInterimTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "halo iya benar", Confidence: 0.8}},
-	})
-	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
-
-	select {
-	case msg := <-agent.turns:
-		if msg.TextContent() != "halo iya benar" {
-			t.Fatalf("turn message text = %q, want interim transcript", msg.TextContent())
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("expected commit from interim fallback before asserting the late-final guard")
-	}
-
-	// Deepgram's final for the SAME utterance finally arrives after the agent has
-	// already replied. It must not re-trigger a second commit/reply.
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "halo iya benar", Confidence: 0.9}},
-	})
-
-	select {
-	case msg := <-agent.turns:
-		t.Fatalf("late final for an already interim-committed epoch triggered a second turn: %q", msg.TextContent())
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	// A genuinely NEW utterance (new onStartOfSpeech epoch) must commit normally —
-	// the late-final guard must not leak past the epoch boundary.
-	activity.OnStartOfSpeech(&vad.VADEvent{})
-	activity.OnFinalTranscript(&stt.SpeechEvent{
-		Alternatives: []stt.SpeechData{{Text: "paketnya sudah sampai", Confidence: 0.9}},
-	})
-	activity.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
-
-	select {
-	case msg := <-agent.turns:
-		if msg.TextContent() != "paketnya sudah sampai" {
-			t.Fatalf("turn message text = %q, want next-epoch transcript", msg.TextContent())
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("next speech epoch did not commit; interimCommittedTurn guard leaked past onStartOfSpeech reset")
-	}
-}
-
 func newLateFinalTestActivity(t *testing.T) (*turnCompletedAgent, *AgentActivity) {
 	t.Helper()
 	agent := &turnCompletedAgent{Agent: NewAgent("test"), turns: make(chan *llm.ChatMessage, 2)}
@@ -7464,7 +7006,7 @@ func TestAgentActivityLateFinalWhileReplyIsQueuedIsStored(t *testing.T) {
 	waitForUserMessages(t, agent.Agent, "belum", "belum bayar")
 }
 
-func TestAgentActivityHeldLateFinalReplayedAfterReplyIsStoredWithoutNewReply(t *testing.T) {
+func TestAgentActivityLateFinalDuringPlaybackIsStoredWithoutNewReply(t *testing.T) {
 	agent, activity := newLateFinalTestActivity(t)
 	activity.Session.activity = activity
 	speakAndCommitTurn(t, agent, activity, "halo")
@@ -7475,12 +7017,12 @@ func TestAgentActivityHeldLateFinalReplayedAfterReplyIsStoredWithoutNewReply(t *
 
 	select {
 	case msg := <-agent.turns:
-		t.Fatalf("held late final opened a new turn after the reply: %q", msg.TextContent())
+		t.Fatalf("late final opened a new turn after the reply: %q", msg.TextContent())
 	case <-time.After(150 * time.Millisecond):
 	}
 	waitForUserMessages(t, agent.Agent, "halo", "halo apa kabar")
 	if got := userMessageTexts(agent.Agent, true); !slices.Equal(got, []string{"halo"}) {
-		t.Fatalf("LLM-visible user messages = %q, want held late final kept transcript-only", got)
+		t.Fatalf("LLM-visible user messages = %q, want late final kept transcript-only", got)
 	}
 }
 
@@ -8837,36 +8379,6 @@ func (f fixedWordTokenizer) FormatWords(words []string) string {
 	return strings.Join(words, " ")
 }
 
-func TestAgentActivityOnStartOfSpeechPausesWhileSpeaking(t *testing.T) {
-	agent := NewAgent("test")
-	session := NewAgentSession(agent, nil, AgentSessionOptions{
-		FalseInterruptionTimeout:    0.5,
-		FalseInterruptionTimeoutSet: true,
-		ResumeFalseInterruption:     true,
-		ResumeFalseInterruptionSet:  true,
-	})
-	audioOutput := &recordingAudioOutputController{canPause: true}
-	session.SetAudioOutputController(audioOutput)
-	activity := NewAgentActivity(agent, session)
-	current := NewSpeechHandle(true, DefaultInputDetails())
-	activity.currentSpeech = current
-	session.agentState = AgentStateSpeaking
-
-	// short barge-in onset (no duration, no transcript) must pause, not kill
-	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
-
-	if audioOutput.pauseCount != 1 {
-		t.Fatalf("PauseAudioOutput calls = %d, want 1 (immediate pause while speaking)", audioOutput.pauseCount)
-	}
-	if current.IsInterrupted() {
-		t.Fatal("current speech interrupted instead of paused on barge-in while speaking")
-	}
-	if activity.pausedSpeech == nil || activity.pausedSpeech.handle != current {
-		t.Fatal("pausedSpeech not set to current speech")
-	}
-	current.MarkDone()
-}
-
 func TestAgentActivityInterimTranscriptsDoNotPauseAlreadyPausedSpeechAgain(t *testing.T) {
 	agent := NewAgent("test")
 	session := NewAgentSession(agent, nil, AgentSessionOptions{
@@ -8932,9 +8444,10 @@ func TestAgentActivitySyntheticEndLateFinalDoesNotRestartEndpointing(t *testing.
 func TestAgentActivityHoldsSTTSpeechBoundariesOnlyForSTTTurnDetection(t *testing.T) {
 	agent := NewAgent("test")
 	agent.VAD = &fakePipelineVAD{}
-	session := NewAgentSession(agent, nil, AgentSessionOptions{TurnDetection: TurnDetectionModeVAD})
+	session := NewAgentSession(agent, nil, AgentSessionOptions{InterruptionMode: InterruptionModeAdaptive, TurnDetection: TurnDetectionModeVAD})
 	session.agentState = AgentStateSpeaking
 	activity := NewAgentActivity(agent, session)
+	activity.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent, 8)}
 	activity.holdSTTWhileAgentSpeaking = true
 
 	for _, kind := range []stt.SpeechEventType{stt.SpeechEventStartOfSpeech, stt.SpeechEventEndOfSpeech} {
@@ -8952,6 +8465,34 @@ func (turnDetectorFunc) Capabilities() TurnDetectorCapabilities {
 }
 func (thresholdTurnDetector) Capabilities() TurnDetectorCapabilities {
 	return TurnDetectorCapabilities{Input: TurnDetectorInputText}
+}
+
+func TestAgentActivityVADDoesNotPauseBeforeInterruptionEvidence(t *testing.T) {
+	agent := NewAgent("test")
+	agent.VAD = &fakePipelineVAD{}
+	agent.STT = &fakePipelineSTT{}
+	session := NewAgentSession(agent, nil, AgentSessionOptions{
+		TurnDetection: TurnDetectionModeVAD, MinInterruptionDuration: 0.5,
+		AECWarmupDurationSet: true,
+	})
+	output := &recordingAudioOutputController{canPause: true}
+	session.SetAudioOutputController(output)
+	activity := NewAgentActivity(agent, session)
+	session.activity = activity
+	t.Cleanup(activity.Stop)
+	current := NewSpeechHandle(true, DefaultInputDetails())
+	activity.currentSpeech = current
+	defer current.MarkDone()
+	session.UpdateAgentState(AgentStateSpeaking)
+
+	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	if output.pauseCount != 0 || current.IsInterrupted() {
+		t.Fatal("speech onset alone interrupted playback")
+	}
+	activity.OnVADInferenceDone(&vad.VADEvent{SpeechDuration: 0.6, Speaking: true})
+	if output.pauseCount != 1 {
+		t.Fatal("VAD evidence did not pause playback")
+	}
 }
 
 func TestAgentActivityFinalPrefixWithInterimSuffix(t *testing.T) {
@@ -8996,7 +8537,17 @@ func TestAgentActivityFinalPrefixWithInterimSuffix(t *testing.T) {
 				t.Fatal("turn never committed")
 			}
 			if tc.final == "" {
+				waitForUserMessages(t, agent.Agent, tc.want)
+				reply := NewSpeechHandle(true, DefaultInputDetails())
+				defer reply.MarkDone()
+				activity.queueMu.Lock()
+				activity.currentSpeech = reply
+				activity.queueMu.Unlock()
 				activity.OnFinalTranscript(event("ada yang bisa saya bantu?"))
+				waitForUserMessages(t, agent.Agent, tc.want, "ada yang bisa saya bantu?")
+				if got := userMessageTexts(agent.Agent, true); !slices.Equal(got, []string{tc.want}) {
+					t.Fatalf("LLM-visible user messages = %q, want only the committed turn", got)
+				}
 			}
 			select {
 			case msg := <-agent.turns:

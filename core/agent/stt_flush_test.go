@@ -172,7 +172,7 @@ func TestSTTFlushHalfDelayAndCancellation(t *testing.T) {
 	for _, resume := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			a, _, stream, _ := setupFlushTest(t, TurnDetectionModeVAD)
-			a.Agent.TurnDetector = WrapTextTurnDetector(thresholdTurnDetector{probability: .2})
+			a.Agent.TurnDetector = thresholdTurnDetector{probability: .2}
 			stopped := timeToUnixSeconds(time.Now().Add(-20 * time.Millisecond))
 			a.runEOUDetection(EndOfTurnInfo{NewTranscript: "first", Language: "en", StoppedSpeakingAt: &stopped, TranscriptConfidence: 1})
 			time.Sleep(29 * time.Millisecond)
@@ -412,59 +412,6 @@ func TestFailedVADFlushKeepsResumedTurn(t *testing.T) {
 
 // AJ_4rDwHGfqPAVn: "Adik" was received during playout and released at
 // the next VAD start, over a second after its final had arrived.
-func TestHeldFinalPrecedesNextVADTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		recorder := turnSpanRecorder(t)
-		a, _, stream, turns := setupFlushTest(t, TurnDetectionModeVAD)
-		a.Session.UpdateAgentState(AgentStateSpeaking)
-		a.userTurnMu.Lock()
-		a.holdSTTWhileAgentSpeaking = true
-		a.userTurnMu.Unlock()
-		base := time.Now()
-		send := func(kind stt.SpeechEventType, text string) {
-			stream.results <- &stt.SpeechEvent{Type: kind, ReceivedAt: time.Now(), Alternatives: []stt.SpeechData{{Text: text, Confidence: 1}}}
-			synctest.Wait()
-		}
-		send(stt.SpeechEventInterimTranscript, "Adik")
-		time.Sleep(1157 * time.Millisecond)
-		send(stt.SpeechEventFinalTranscript, "Adik")
-		time.Sleep(1230 * time.Millisecond)
-		a.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech, SpeechDuration: .128})
-		time.Sleep(300 * time.Millisecond)
-		synctest.Wait()
-		if len(turns) != 1 {
-			t.Fatalf("held final still pending after next onset: commits=%d", len(turns))
-		}
-		first := <-turns
-		if first.TextContent() != "Adik" || first.Metrics["transcription_delay"] != nil || first.Metrics["stopped_speaking_at"] != nil {
-			t.Fatalf("held turn: %q %+v", first.TextContent(), first.Metrics)
-		}
-		a.OnEndOfSpeech(&vad.VADEvent{Type: vad.VADEventEndOfSpeech})
-		time.Sleep(500 * time.Millisecond)
-		send(stt.SpeechEventFinalTranscript, "Halo.")
-		if len(turns) != 1 {
-			t.Fatalf("new turn commits=%d", len(turns))
-		}
-		second := <-turns
-		if second.TextContent() != "Halo." || math.Abs(second.Metrics["transcription_delay"].(float64)-.5) > 1e-6 {
-			t.Fatalf("new turn: %q %+v", second.TextContent(), second.Metrics)
-		}
-		for _, span := range recorder.Ended() {
-			attrs := spanAttributeValues(span.Attributes())
-			if span.Name() == "user_turn" && attrs[telemetry.AttrUserTranscript].AsString() == "Adik" {
-				if span.StartTime().After(base.Add(time.Microsecond)) {
-					t.Fatalf("held span starts after its first interim: %v", span.StartTime().Sub(base))
-				}
-				if _, ok := attrs[telemetry.AttrTranscriptionDelay]; ok {
-					t.Fatal("held turn borrowed VAD timing")
-				}
-				return
-			}
-		}
-		t.Fatal("missing held user_turn")
-	})
-}
-
 // A final may arrive after the acoustic onset but before its delayed VAD
 // callback. The previous flush identifies the segment despite that overlap.
 func TestFlushedFinalBeforeResumedVADCallback(t *testing.T) {

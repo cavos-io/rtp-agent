@@ -58,9 +58,6 @@ func validateAdaptiveInterruption(opts AgentSessionOptions, vadModel vad.VAD, st
 		if sttModel == nil {
 			return fmt.Errorf("adaptive interruption requires STT")
 		}
-		if opts.HalfDuplexSTTWhileSpeaking {
-			return fmt.Errorf("adaptive interruption requires STT audio while the agent speaks")
-		}
 		return nil
 	default:
 		return fmt.Errorf("unknown interruption mode %q", opts.InterruptionMode)
@@ -94,7 +91,6 @@ func (a *AgentActivity) fallbackAdaptiveInterruption() {
 	a.adaptiveOverlapStartedAt.Store(0)
 	a.adaptiveBackchannelConfirmed.Store(false)
 	a.finishDeferredEndpointing(false)
-	a.restoreAudioActivityInterruption()
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = false
 	a.userTurnMu.Unlock()
@@ -221,7 +217,6 @@ func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time, onset *vad.Spe
 	inBoundary := boundary > 0 && !agentStart.IsZero() && !startedAt.After(agentStart.Add(boundary))
 	if a.adaptiveVADOwned.Load() || inBoundary || a.backchannelBoundaryActive(time.Now()) {
 		a.noteAdaptiveVADOwnership("start_cooldown", startedAt)
-		a.restoreAudioActivityInterruption()
 		a.releaseAdaptiveTranscripts(time.Time{}, time.Time{})
 		return false
 	}
@@ -285,7 +280,6 @@ func (a *AgentActivity) trimAdaptiveTranscripts(resolvedAt, vadStartedAt time.Ti
 func (a *AgentActivity) releaseAdaptiveTranscripts(resolvedAt, vadStartedAt time.Time) {
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = false
-	a.ignoreUserTranscriptUntil = time.Time{}
 	a.userTurnMu.Unlock()
 	a.trimAdaptiveTranscripts(resolvedAt, vadStartedAt)
 	a.flushHeldSTTEvents()

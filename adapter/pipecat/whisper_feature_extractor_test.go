@@ -68,12 +68,12 @@ func TestNewSmartTurnWithONNXUsesDefaultWhisperFeatureExtractor(t *testing.T) {
 		t.Fatalf("newSmartTurnWithONNXRunner error = %v", err)
 	}
 
-	result, err := detector.PredictEndpoint(context.Background(), []float32{0.1, 0.2})
+	result, err := predictSmartTurnFrames(t, detector, []int16{3277, 6554})
 
 	if err != nil {
-		t.Fatalf("PredictEndpoint error = %v", err)
+		t.Fatalf("stream Predict error = %v", err)
 	}
-	if result.Prediction != SmartTurnComplete {
-		t.Fatalf("prediction = %v, want complete", result.Prediction)
+	if !result.IsComplete {
+		t.Fatalf("prediction = %v, want complete", result)
 	}
 }

@@ -225,7 +225,14 @@ func testNativeFalseRecovery(t *testing.T, state agent.AgentState, timeout float
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	a := agent.NewAgent("offline native pause")
-	session := agent.NewAgentSession(a, nil, agent.AgentSessionOptions{ResumeFalseInterruption: true, ResumeFalseInterruptionSet: true, FalseInterruptionTimeout: timeout, FalseInterruptionTimeoutSet: true})
+	session := agent.NewAgentSession(a, nil, agent.AgentSessionOptions{
+		MinInterruptionDuration:     0.05,
+		ResumeFalseInterruption:     true,
+		ResumeFalseInterruptionSet:  true,
+		FalseInterruptionTimeout:    timeout,
+		FalseInterruptionTimeoutSet: true,
+		AECWarmupDurationSet:        true,
+	})
 	p := newPlayback(ctx, func(context.Context, string, []byte) error { return nil }, func(*model.AudioFrame) {}, func(err error) { t.Errorf("helper failure: %v", err) })
 	session.SetAudioOutputController(p)
 	session.SetAudioPlaybackController(p)
@@ -248,8 +255,14 @@ func testNativeFalseRecovery(t *testing.T, state agent.AgentState, timeout float
 	session.UpdateAgentState(state)
 	events := session.AgentFalseInterruptionEvents()
 	activity.OnStartOfSpeech(&vad.VADEvent{Type: vad.VADEventStartOfSpeech})
+	if p.paused.Load() || speech.IsInterrupted() {
+		t.Fatal("speech onset interrupted playback before VAD evidence")
+	}
+	activity.OnVADInferenceDone(&vad.VADEvent{
+		Type: vad.VADEventInferenceDone, Speaking: true, SpeechDuration: 0.06,
+	})
 	if !p.paused.Load() || speech.IsInterrupted() {
-		t.Fatal("onset did not pause same speech")
+		t.Fatal("VAD evidence did not pause the same speech")
 	}
 	done := make(chan error, 1)
 	go func() { done <- p.Publish(ctx, frame(2400)) }()
