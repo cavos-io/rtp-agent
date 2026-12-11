@@ -114,12 +114,13 @@ func TestGeminiTTSSendsTextVoiceAndStyle(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		opts      []TTSOption
+		wantModel string
 		wantVoice map[string]any
 		wantStyle any
 	}{
-		{"defaults", nil, map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": "Kore"}}, nil},
-		{"built-in voice and style", []TTSOption{WithTTSVoice("Puck"), WithTTSStyle("speaking slowly")}, map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": "Puck"}}, "speaking slowly"},
-		{"library voice", []TTSOption{WithTTSVoice("id-id-podcaster-1")}, map[string]any{"voice": "id-id-podcaster-1"}, nil},
+		{"defaults", nil, "gemini-3.8-flash-lite-tts", map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": "Kore"}}, nil},
+		{"built-in voice and style", []TTSOption{WithTTSVoice("Puck"), WithTTSStyle("speaking slowly")}, "gemini-3.8-flash-lite-tts", map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": "Puck"}}, "speaking slowly"},
+		{"library voice and model", []TTSOption{WithTTSModel("gemini-3.8-flash-tts"), WithTTSVoice("id-id-podcaster-1")}, "gemini-3.8-flash-tts", map[string]any{"voice": "id-id-podcaster-1"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newGeminiTTSTestServer(t, nil, []byte{1, 2, 3}, []byte{4, 5, 6})
@@ -134,7 +135,7 @@ func TestGeminiTTSSendsTextVoiceAndStyle(t *testing.T) {
 			if string(audio) != string([]byte{1, 2, 3, 4, 5, 6}) {
 				t.Fatalf("audio = %v, want chunks joined on sample boundaries", audio)
 			}
-			if !strings.HasSuffix(server.paths[0], "/models/gemini-3.8-flash-lite-tts:streamGenerateContent") {
+			if !strings.HasSuffix(server.paths[0], "/models/"+tc.wantModel+":streamGenerateContent") {
 				t.Fatalf("path = %q", server.paths[0])
 			}
 			body := server.body(0)
