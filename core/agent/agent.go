@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/llm"
 	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/core/tts"
@@ -34,10 +33,6 @@ type AudioTurnResult struct {
 	InferenceMetrics *telemetry.EOTInferenceMetrics // Optional per-request metrics for the session that owns this stream.
 	DetectionDelay   *float64                       // Seconds from latest input audio creation to prediction receipt, when supplied.
 	IsComplete       bool
-}
-
-type AudioTurnDetector interface {
-	PredictEndOfTurnAudio(ctx context.Context, frames []*model.AudioFrame) (AudioTurnResult, error)
 }
 
 type AgentInterface interface {

@@ -96,7 +96,7 @@ def telemetry_usage(input_data: Any) -> dict[str, Any]:
         # Load only the reference metrics package's dependencies, so this scenario
         # does not initialize inference providers or the LiveKit worker.
         package = types.ModuleType("reference_metrics")
-        package.__path__ = [str(repo_root() / "refs/agents/livekit-agents/livekit/agents/metrics")]
+        package.__path__ = [str(livekit_agents_dir() / "metrics")]
         sys.modules[package.__name__] = package
         from reference_metrics.base import EOTInferenceMetrics, Metadata
         from reference_metrics.usage import ModelUsageCollector

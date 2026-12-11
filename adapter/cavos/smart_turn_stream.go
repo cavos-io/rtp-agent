@@ -60,11 +60,11 @@ func (*cavosTurnStream) SupportsLanguage(language string) bool {
 	return false
 }
 
-func (s *cavosTurnStream) sampleDuration(n int) time.Duration {
-	return time.Duration(n) * time.Second / time.Duration(s.detector.sampleRate)
+func smartTurnSampleDuration(n int) time.Duration {
+	return time.Duration(n) * time.Second / time.Duration(defaultSmartTurnSampleRate)
 }
-func (s *cavosTurnStream) sampleIndex(d time.Duration) int {
-	return int((d*time.Duration(s.detector.sampleRate) + time.Second/2) / time.Second)
+func smartTurnSampleIndex(d time.Duration) int {
+	return int((d*time.Duration(defaultSmartTurnSampleRate) + time.Second/2) / time.Second)
 }
 func (s *cavosTurnStream) PushAudio(frame *model.AudioFrame, start time.Duration) error {
 	s.mu.Lock()
@@ -79,7 +79,7 @@ func (s *cavosTurnStream) PushAudio(frame *model.AudioFrame, start time.Duration
 		return errors.New("negative cavos smart turn audio position")
 	}
 	createdAt := time.Now()
-	samples, err := framesToMono([]*model.AudioFrame{frame}, s.detector.sampleRate)
+	samples, err := framesToMono([]*model.AudioFrame{frame}, defaultSmartTurnSampleRate)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (s *cavosTurnStream) PushAudio(frame *model.AudioFrame, start time.Duration
 		return nil
 	}
 	s.audio = append(s.audio, agent.TurnAudioChunk{Start: start, CreatedAt: createdAt, Samples: samples})
-	end := start + s.sampleDuration(len(samples))
+	end := start + smartTurnSampleDuration(len(samples))
 	s.discardLocked(0, max(0, end-time.Duration(s.detector.maxAudioSecs)*time.Second))
 	return nil
 }
@@ -98,21 +98,21 @@ func (s *cavosTurnStream) discardLocked(start, end time.Duration) {
 	}
 	kept := make([]agent.TurnAudioChunk, 0, len(s.audio))
 	for _, chunk := range s.audio {
-		stop := chunk.Start + s.sampleDuration(len(chunk.Samples))
+		stop := chunk.Start + smartTurnSampleDuration(len(chunk.Samples))
 		if stop <= start || chunk.Start >= end {
 			kept = append(kept, chunk)
 			continue
 		}
 		if chunk.Start < start {
-			n := min(len(chunk.Samples), max(0, s.sampleIndex(start-chunk.Start)))
+			n := min(len(chunk.Samples), max(0, smartTurnSampleIndex(start-chunk.Start)))
 			if n > 0 {
 				kept = append(kept, agent.TurnAudioChunk{Start: chunk.Start, CreatedAt: chunk.CreatedAt, Samples: chunk.Samples[:n]})
 			}
 		}
 		if stop > end {
-			n := min(len(chunk.Samples), max(0, s.sampleIndex(end-chunk.Start)))
+			n := min(len(chunk.Samples), max(0, smartTurnSampleIndex(end-chunk.Start)))
 			if n < len(chunk.Samples) {
-				kept = append(kept, agent.TurnAudioChunk{Start: chunk.Start + s.sampleDuration(n), CreatedAt: chunk.CreatedAt, Samples: chunk.Samples[n:]})
+				kept = append(kept, agent.TurnAudioChunk{Start: chunk.Start + smartTurnSampleDuration(n), CreatedAt: chunk.CreatedAt, Samples: chunk.Samples[n:]})
 			}
 		}
 	}
@@ -137,7 +137,7 @@ func (s *cavosTurnStream) Predict(ctx context.Context) (agent.AudioTurnResult, e
 		s.mu.Unlock()
 		return agent.AudioTurnResult{}, io.ErrClosedPipe
 	}
-	samples, firstFrame, lastFrame := agent.SnapshotTurnAudio(s.audio, s.detector.sampleRate*s.detector.maxAudioSecs)
+	samples, firstFrame, lastFrame := agent.SnapshotTurnAudio(s.audio, defaultSmartTurnSampleRate*s.detector.maxAudioSecs)
 	s.predicting.Add(1)
 	s.mu.Unlock()
 	defer s.predicting.Done()

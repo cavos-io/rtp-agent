@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/vad"
@@ -355,6 +356,7 @@ func (w *streamAdapterWrapper) run() {
 			w.frameBuffer = make([]*model.AudioFrame, 0)
 			w.mu.Unlock()
 
+			submittedAt := time.Now()
 			res, err := w.adapter.stt.Recognize(w.ctx, frames, w.language)
 			if err == nil && res != nil && len(res.Alternatives) > 0 && res.Alternatives[0].Text != "" {
 				w.mu.Lock()
@@ -362,8 +364,9 @@ func (w *streamAdapterWrapper) run() {
 				w.mu.Unlock()
 				if !closed {
 					w.emitEvent(&SpeechEvent{
-						Type:         SpeechEventFinalTranscript,
-						Alternatives: []SpeechData{res.Alternatives[0]},
+						Type:             SpeechEventFinalTranscript,
+						Alternatives:     []SpeechData{res.Alternatives[0]},
+						AudioSubmittedAt: submittedAt,
 					})
 				}
 			} else if err != nil {

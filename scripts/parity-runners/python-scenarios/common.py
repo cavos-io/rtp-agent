@@ -13,8 +13,15 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def livekit_agents_dir() -> Path:
+    snapshot = os.environ.get("PARITY_LIVEKIT_AGENTS_DIR")
+    if snapshot:
+        return Path(snapshot)
+    return repo_root() / "refs/agents/livekit-agents/livekit/agents"
+
+
 def load_reference_misc():
-    misc_path = repo_root() / "refs/agents/livekit-agents/livekit/agents/utils/misc.py"
+    misc_path = livekit_agents_dir() / "utils/misc.py"
 
     try:
         import typing_extensions
@@ -81,9 +88,8 @@ def load_python_utils_runner():
 
 
 def load_reference_language():
-    root = repo_root()
-    language_data_path = root / "refs/agents/livekit-agents/livekit/agents/_language_data.py"
-    language_path = root / "refs/agents/livekit-agents/livekit/agents/language.py"
+    language_data_path = livekit_agents_dir() / "_language_data.py"
+    language_path = livekit_agents_dir() / "language.py"
 
     livekit_mod = types.ModuleType("livekit")
     agents_mod = types.ModuleType("livekit.agents")
@@ -131,7 +137,7 @@ def load_reference_language():
 
 
 def load_reference_types():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/types.py"
+    path = livekit_agents_dir() / "types.py"
 
     pydantic_mod = sys.modules.get("pydantic") or types.ModuleType("pydantic")
     if not hasattr(pydantic_mod, "GetCoreSchemaHandler"):
@@ -160,7 +166,7 @@ def load_reference_types():
 
 
 def load_reference_exceptions():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/_exceptions.py"
+    path = livekit_agents_dir() / "_exceptions.py"
 
     spec = importlib.util.spec_from_file_location("livekit.agents._exceptions", path)
     if spec is None or spec.loader is None:
@@ -203,7 +209,7 @@ class _ScenarioChan:
 
 
 def load_reference_stt():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/stt/stt.py"
+    path = livekit_agents_dir() / "stt/stt.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     rtc_mod = sys.modules.get("livekit.rtc") or types.ModuleType("livekit.rtc")
@@ -311,7 +317,7 @@ def load_reference_stt():
 
 def load_reference_stt_fallback():
     stt_module = load_reference_stt()
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/stt/fallback_adapter.py"
+    path = livekit_agents_dir() / "stt/fallback_adapter.py"
 
     stt_pkg = sys.modules["livekit.agents.stt"]
     stt_pkg.STT = stt_module.STT
@@ -357,7 +363,7 @@ def load_reference_stt_fallback():
 
 def load_reference_stt_stream_adapter():
     stt_module = load_reference_stt()
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/stt/stream_adapter.py"
+    path = livekit_agents_dir() / "stt/stream_adapter.py"
 
     stt_pkg = sys.modules["livekit.agents.stt"]
     stt_pkg.STT = stt_module.STT
@@ -393,7 +399,7 @@ def load_reference_stt_stream_adapter():
 
 def load_reference_stt_multi_speaker():
     stt_module = load_reference_stt()
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/stt/multi_speaker_adapter.py"
+    path = livekit_agents_dir() / "stt/multi_speaker_adapter.py"
 
     stt_pkg = sys.modules["livekit.agents.stt"]
     stt_pkg.STT = stt_module.STT
@@ -429,7 +435,7 @@ def load_reference_stt_multi_speaker():
 
 
 def load_reference_tts():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/tts/tts.py"
+    path = livekit_agents_dir() / "tts/tts.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     rtc_mod = sys.modules.get("livekit.rtc") or types.ModuleType("livekit.rtc")
@@ -449,7 +455,7 @@ def load_reference_tts():
     )
     spec = importlib.util.spec_from_file_location(
         "livekit.agents.telemetry.trace_types",
-        repo_root() / "refs/agents/livekit-agents/livekit/agents/telemetry/trace_types.py",
+        livekit_agents_dir() / "telemetry/trace_types.py",
     )
     trace_types_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(trace_types_mod)
@@ -629,7 +635,7 @@ def load_reference_tts():
 
 def load_reference_tts_fallback():
     tts_module = load_reference_tts()
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/tts/fallback_adapter.py"
+    path = livekit_agents_dir() / "tts/fallback_adapter.py"
 
     stream_adapter_mod = types.ModuleType("livekit.agents.tts.stream_adapter")
 
@@ -676,7 +682,7 @@ def load_reference_tts_fallback():
 
 def load_reference_tts_stream_adapter():
     tts_module = load_reference_tts()
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/tts/stream_adapter.py"
+    path = livekit_agents_dir() / "tts/stream_adapter.py"
 
     tts_pkg = sys.modules["livekit.agents.tts"]
     for name in (
@@ -774,7 +780,7 @@ def _repair_json_like(value: str) -> Any:
 
 
 def load_reference_llm_utils():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/utils.py"
+    path = livekit_agents_dir() / "llm/utils.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     rtc_mod = sys.modules.get("livekit.rtc") or types.ModuleType("livekit.rtc")
@@ -930,7 +936,7 @@ def load_reference_llm_utils():
 
 
 def load_reference_tool_context():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/llm/tool_context.py"
+    path = livekit_agents_dir() / "llm/tool_context.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")
@@ -975,7 +981,7 @@ def load_reference_tool_context():
 
 
 def load_reference_audio():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/utils/audio.py"
+    path = livekit_agents_dir() / "utils/audio.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     rtc_mod = sys.modules.get("livekit.rtc") or types.ModuleType("livekit.rtc")
@@ -1066,7 +1072,7 @@ def load_reference_audio():
 
 
 def load_reference_image():
-    image_path = repo_root() / "refs/agents/livekit-agents/livekit/agents/utils/images/image.py"
+    image_path = livekit_agents_dir() / "utils/images/image.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     rtc_mod = types.ModuleType("livekit.rtc")
@@ -1098,7 +1104,7 @@ class _VideoFrame:
 
 
 def load_reference_token_stream():
-    token_stream_path = repo_root() / "refs/agents/livekit-agents/livekit/agents/tokenize/token_stream.py"
+    token_stream_path = livekit_agents_dir() / "tokenize/token_stream.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")
@@ -1171,7 +1177,7 @@ def load_reference_token_stream():
 
 
 def load_reference_connection_pool():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/utils/connection_pool.py"
+    path = livekit_agents_dir() / "utils/connection_pool.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")
@@ -1212,7 +1218,7 @@ def load_reference_connection_pool():
 
 
 def load_reference_dtmf_utils():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/beta/workflows/utils.py"
+    path = livekit_agents_dir() / "beta/workflows/utils.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")
@@ -1259,7 +1265,7 @@ def load_reference_dtmf_utils():
 
 
 def load_reference_end_call_tool():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/beta/tools/end_call.py"
+    path = livekit_agents_dir() / "beta/tools/end_call.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")
@@ -1347,7 +1353,7 @@ def load_reference_end_call_tool():
 
 
 def load_reference_plugin():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/plugin.py"
+    path = livekit_agents_dir() / "plugin.py"
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")
     agents_mod = sys.modules.get("livekit.agents") or types.ModuleType("livekit.agents")

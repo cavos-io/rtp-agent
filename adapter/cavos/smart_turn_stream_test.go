@@ -223,14 +223,6 @@ func TestCavosSmartTurnStreamBufferBoundaries(t *testing.T) {
 	}
 }
 
-func TestCavosSmartTurnRejectsNon16kSampleRate(t *testing.T) {
-	d, err := NewSmartTurn(WithSmartTurnSampleRate(8000))
-	if err == nil {
-		_ = d.Close()
-		t.Fatal("8 kHz detector accepted for a 16 kHz Smart Turn v3.2 model")
-	}
-}
-
 func TestCavosSmartTurnStreamConfiguredThreshold(t *testing.T) {
 	d := newTurnTestDetector(t, func(context.Context, *spec.SmartTurnRequest) (*spec.SmartTurnResponse, error) {
 		return &spec.SmartTurnResponse{Probability: .8, IsComplete: true}, nil

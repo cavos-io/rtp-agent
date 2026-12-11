@@ -17,14 +17,18 @@ import (
 	"time"
 )
 
-type legacyTurnDetector struct{}
+type testTextTurnDetector struct{}
 
-func (legacyTurnDetector) PredictEndOfTurn(context.Context, *llm.ChatContext) (float64, error) {
+func (testTextTurnDetector) Capabilities() TurnDetectorCapabilities {
+	return TurnDetectorCapabilities{Input: TurnDetectorInputText}
+}
+
+func (testTextTurnDetector) PredictEndOfTurn(context.Context, *llm.ChatContext) (float64, error) {
 	return .7, nil
 }
-func (legacyTurnDetector) UnlikelyThreshold(string) (float64, bool) { return .6, true }
+func (testTextTurnDetector) UnlikelyThreshold(string) (float64, bool) { return .6, true }
 func TestStreamingTurnTextCompatibility(t *testing.T) {
-	d := WrapTextTurnDetector(legacyTurnDetector{})
+	d := testTextTurnDetector{}
 	a := NewAgent("test")
 	a.TurnDetector = d
 	if a.TurnDetector.Capabilities().Input != TurnDetectorInputText {
@@ -531,7 +535,7 @@ func TestStreamingTurnDefaultsAndValidation(t *testing.T) {
 	if got := a.EndpointingOpts(); got.MinDelay != .3 || got.MaxDelay != 2.5 {
 		t.Fatalf("stream defaults %+v", got)
 	}
-	a.Agent.TurnDetector = WrapTextTurnDetector(legacyTurnDetector{})
+	a.Agent.TurnDetector = testTextTurnDetector{}
 	a.applyDetectorEndpointingDefaults()
 	if got := a.EndpointingOpts(); got.MinDelay != .5 || got.MaxDelay != 3 {
 		t.Fatalf("text defaults %+v", got)
@@ -539,7 +543,7 @@ func TestStreamingTurnDefaultsAndValidation(t *testing.T) {
 	if err := validateTurnDetector(&fakeStreamDetector{}, nil); err == nil {
 		t.Fatal("accepted missing VAD")
 	}
-	if err := validateTurnDetector(WrapTextTurnDetector(nil), nil); err == nil {
+	if err := validateTurnDetector((*testTextTurnDetector)(nil), nil); err == nil {
 		t.Fatal("accepted nil text")
 	}
 }

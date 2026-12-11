@@ -83,9 +83,11 @@ func TestNativeSTTSpeechStartFollowsTurnMode(t *testing.T) {
 	}
 }
 
-func TestNativeSTTBoundariesRespectAgentSpeechHold(t *testing.T) {
+func TestAdaptiveInterruptionHoldsNativeSTTBoundaries(t *testing.T) {
 	p, session, a := newSpeechStartPipeline(TurnDetectionModeSTT)
 	session.agentState = AgentStateSpeaking
+	session.Options.InterruptionMode = InterruptionModeAdaptive
+	a.adaptiveInterruptionStream = &testInterruptionStream{events: make(chan OverlappingSpeechEvent)}
 	a.holdSTTWhileAgentSpeaking = true
 	p.sttLoop(&fakePipelineRecognizeStream{events: []*stt.SpeechEvent{sttStart(time.Now()), {Type: stt.SpeechEventEndOfSpeech}}})
 	if a.isUserSpeaking() || len(a.heldSTTEvents) != 2 {

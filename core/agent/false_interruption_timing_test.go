@@ -29,8 +29,7 @@ func TestFalseInterruptionFreshTurnTiming(t *testing.T) {
 	activity.currentSpeech = current
 	t.Cleanup(func() { activity.cancelFalseInterruptionTimer(); current.MarkDone(); activity.Stop() })
 
-	// Historical timestamps bypass the recognition grace period. Only the
-	// resume event advances the test; wall-clock delays do not drive it.
+	// Only the resume event advances the test.
 	base := time.Now().Add(-time.Minute).Truncate(time.Second)
 	start := func(offset time.Duration) {
 		at := timeToUnixSeconds(base.Add(offset))
@@ -41,6 +40,7 @@ func TestFalseInterruptionFreshTurnTiming(t *testing.T) {
 		activity.OnEndOfSpeech(nil)
 	}
 	start(11377 * time.Millisecond)
+	activity.pauseThinkingSpeechForFalseInterruption()
 	end(11495 * time.Millisecond)
 	select {
 	case ev := <-session.AgentFalseInterruptionEvents():
@@ -142,6 +142,7 @@ func newFalseInterruptionTimingActivity(t *testing.T) (*AgentActivity, *recordin
 	started := time.Now().Add(-time.Minute).Truncate(time.Second)
 	at := timeToUnixSeconds(started)
 	activity.OnSTTStartOfSpeech(&stt.SpeechEvent{SpeechStartTime: &at})
+	activity.pauseThinkingSpeechForFalseInterruption()
 	activity.falseInterruptionMu.Lock()
 	activity.pausedSpeech.timeout = time.Hour
 	activity.falseInterruptionMu.Unlock()

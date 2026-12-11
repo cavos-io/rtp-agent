@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func newAdaptiveTranscriptActivity(t *testing.T) *AgentActivity {
 
 func TestAdaptiveAgentSpeechDoesNotGateWithoutOverlap(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	if a.holdSTTWhileAgentSpeaking {
 		t.Fatal("agent speech alone enabled transcript gate")
 	}
@@ -97,7 +98,7 @@ func timedGateEvent(id string, received float64, end *float64) *stt.SpeechEvent 
 func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	base := time.Now().Add(-10 * time.Second)
-	a.armBackchannelBoundary(base)
+	a.onAgentSpeechStarted(base)
 	if !a.startAdaptiveOverlap(base.Add(2*time.Second), nil) || !a.holdSTTWhileAgentSpeaking {
 		t.Fatal("overlap did not gate")
 	}
@@ -105,7 +106,7 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	if !a.startAdaptiveOverlap(base.Add(3*time.Second), nil) {
 		t.Fatal("next overlap did not rearm")
 	}
-	a.armBackchannelBoundary(base)
+	a.onAgentSpeechStarted(base)
 	if a.startAdaptiveOverlap(base.Add(500*time.Millisecond), nil) {
 		t.Fatal("historical cooldown overlap used detector")
 	}
@@ -117,7 +118,7 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 func TestAdaptiveUntimedReleaseKeepsReceiptAndUserSpeech(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	a.Session.Options.TurnDetection = TurnDetectionModeSTT
-	a.armBackchannelBoundary(unixSecondsToTime(2))
+	a.onAgentSpeechStarted(unixSecondsToTime(2))
 	a.holdSTTWhileAgentSpeaking = true
 	events := a.Session.UserInputTranscribedEvents()
 	old, recent := timedGateEvent("old", 8, nil), timedGateEvent("please stop", 9.5, nil)
@@ -147,7 +148,7 @@ func TestAdaptiveUntimedReleaseKeepsReceiptAndUserSpeech(t *testing.T) {
 
 func TestAdaptiveUngatedFinalRestoresVAD(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	a.OnFinalTranscript(timedGateEvent("late", timeToUnixSeconds(time.Now()), nil))
 	if a.audioActivityInterruptionDisabled(time.Now()) {
 		t.Fatal("ungated final did not restore VAD")
@@ -212,13 +213,14 @@ func TestAdaptiveTranscriptReferenceScenario(t *testing.T) {
 	var scenario struct {
 		Contract string `json:"contract"`
 		Cases    []struct {
-			Name     string  `json:"name"`
-			Action   string  `json:"action"`
-			Agent    float64 `json:"agent"`
-			VAD      float64 `json:"vad"`
-			Resolved float64 `json:"resolved"`
-			Overlap  float64 `json:"overlap"`
-			Events   []struct {
+			Name       string   `json:"name"`
+			Action     string   `json:"action"`
+			Agent      float64  `json:"agent"`
+			VAD        float64  `json:"vad"`
+			Resolved   float64  `json:"resolved"`
+			Overlap    float64  `json:"overlap"`
+			GoCaptions []string `json:"go_captions"`
+			Events     []struct {
 				ID       string   `json:"id"`
 				Received float64  `json:"received"`
 				End      *float64 `json:"end"`
@@ -257,7 +259,7 @@ func TestAdaptiveTranscriptReferenceScenario(t *testing.T) {
 				a.OnInterruption(verdict)
 			}
 		case "start":
-			a.armBackchannelBoundary(unixSecondsToTime(c.Agent))
+			a.onAgentSpeechStarted(unixSecondsToTime(c.Agent))
 		case "rearm":
 			a.holdSTTWhileAgentSpeaking = false
 			a.startAdaptiveOverlap(unixSecondsToTime(c.Resolved), nil)
@@ -275,6 +277,14 @@ func TestAdaptiveTranscriptReferenceScenario(t *testing.T) {
 		}
 		for len(events) > 0 {
 			emitted = append(emitted, (<-events).Transcript)
+		}
+		if c.Action == "backchannel" {
+			if !slices.Equal(emitted, c.GoCaptions) || a.pendingFinalEndOfTurnInfo().NewTranscript != "" {
+				t.Fatalf("%s: captions = %v, want %v with no turn text", c.Name, emitted, c.GoCaptions)
+			}
+			// Compare which events survived trimming. Go captions the confirmed
+			// backchannel, while Python leaves it behind the gate at verdict time.
+			held, emitted = append(held, emitted...), []string{}
 		}
 		results = append(results, map[string]any{"name": c.Name, "held": held, "emitted": emitted, "gate": a.holdSTTWhileAgentSpeaking})
 	}
@@ -351,7 +361,7 @@ func TestAdaptiveAgentStartsDuringUserSpeechAcceptsOverlapVerdict(t *testing.T) 
 	a.setSpeaking(true)
 	a.userSpeechStartedAt = time.Now().Add(-time.Second)
 	agentStart := time.Now()
-	a.armBackchannelBoundary(agentStart)
+	a.onAgentSpeechStarted(agentStart)
 	if !a.onOverlapSpeechEnded(OverlappingSpeechEvent{OverlapStartedAt: &agentStart, DetectedAt: agentStart.Add(time.Second), IsInterruption: true}) {
 		t.Fatal("valid overlap starting at agent playout was rejected against earlier user onset")
 	}
@@ -382,14 +392,14 @@ func TestAdaptiveSessionStartsWithUnalignedSTT(t *testing.T) {
 
 // A verdict must survive both playback ending and delayed provider delivery.
 func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
-	for _, delivery := range []string{"buffered", "late", "after-next-onset", "mixed-final", "next-bargein", "verdict-before-end", "late-interim", "late-preflight"} {
+	for _, delivery := range []string{"buffered", "late", "after-next-onset", "mixed-final", "next-bargein", "late-end-only", "late-batch", "untimed-bargein", "batch-bargein", "end-only-bargein", "verdict-before-end", "late-interim", "late-preflight"} {
 		t.Run(delivery, func(t *testing.T) {
 			a := newAdaptiveTranscriptActivity(t)
 			a.Session.Options.TurnDetection = TurnDetectionModeSTT
 			a.Session.Options.MinEndpointingDelay = 60
 			a.Session.Options.MaxEndpointingDelay = 60
 			base := time.Now().Add(-10 * time.Second)
-			a.armBackchannelBoundary(base)
+			a.onAgentSpeechStarted(base)
 			start := timeToUnixSeconds(base.Add(2 * time.Second))
 			a.OnSTTStartOfSpeech(&stt.SpeechEvent{SpeechStartTime: &start})
 			end := base.Add(2500 * time.Millisecond)
@@ -417,15 +427,27 @@ func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
 				a.userSpeechStoppedAt = end
 				a.OnEndOfSpeech(nil)
 			}
-			if delivery != "next-bargein" {
+			genuineOnly := delivery == "untimed-bargein" || delivery == "batch-bargein" || delivery == "end-only-bargein"
+			bargeIn := genuineOnly || delivery == "next-bargein" || delivery == "late-end-only" || delivery == "late-batch"
+			if !bargeIn {
 				a.onAgentSpeechEnded(base.Add(3300 * time.Millisecond))
 				a.Session.agentState = AgentStateListening
 				a.flushHeldSTTEvents()
 			}
 			want := ""
-			if delivery == "after-next-onset" || delivery == "mixed-final" || delivery == "next-bargein" {
+			if delivery == "after-next-onset" || delivery == "mixed-final" || bargeIn {
 				next := timeToUnixSeconds(base.Add(5 * time.Second))
 				a.OnSTTStartOfSpeech(&stt.SpeechEvent{SpeechStartTime: &next})
+				if bargeIn {
+					event.ReceivedAt = base.Add(5500 * time.Millisecond)
+				}
+				if delivery == "late-end-only" || delivery == "late-batch" {
+					event.SpeechStartTime = nil
+				}
+				if delivery == "late-batch" {
+					event.SpeechEndTime = nil
+					event.AudioSubmittedAt = base.Add(3 * time.Second)
+				}
 				if delivery == "mixed-final" {
 					event.Alternatives[0].Text = "Yeah. Stop."
 					event.Alternatives[0].StartTime = 2
@@ -435,15 +457,24 @@ func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
 					want = "Stop."
 				}
 			}
-			if delivery != "buffered" {
+			if bargeIn {
+				genuine := timedGateEvent("Stop.", timeToUnixSeconds(base.Add(5300*time.Millisecond)), nil)
+				if delivery == "batch-bargein" {
+					genuine.AudioSubmittedAt = base.Add(5200 * time.Millisecond)
+				}
+				if delivery == "end-only-bargein" {
+					genuine.SpeechEndTime = floatPtr(timeToUnixSeconds(base.Add(5200 * time.Millisecond)))
+				}
+				a.OnFinalTranscript(genuine)
+			}
+			if delivery != "buffered" && !genuineOnly {
 				if event.Type == stt.SpeechEventFinalTranscript {
 					a.OnFinalTranscript(event)
 				} else {
 					a.OnInterimTranscript(event)
 				}
 			}
-			if delivery == "next-bargein" {
-				a.OnFinalTranscript(timedGateEvent("Stop.", timeToUnixSeconds(base.Add(6*time.Second)), nil))
+			if bargeIn {
 				verdict := OverlappingSpeechEvent{IsInterruption: true, OverlapStartedAt: &a.userSpeechStartedAt, DetectedAt: base.Add(6 * time.Second)}
 				a.OnOverlapSpeechEnded(verdict)
 				a.OnInterruption(verdict)
@@ -457,7 +488,11 @@ func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
 			}
 			select {
 			case ev := <-events:
-				if ev.Transcript != event.Alternatives[0].Text {
+				wantCaption := event.Alternatives[0].Text
+				if genuineOnly {
+					wantCaption = "Stop."
+				}
+				if ev.Transcript != wantCaption {
 					t.Fatalf("display transcript = %q", ev.Transcript)
 				}
 			default:
@@ -482,5 +517,35 @@ func TestAdaptiveBackchannelTranscriptDoesNotLeak(t *testing.T) {
 			}
 			a.cancelPendingEOUDetection()
 		})
+	}
+}
+
+func TestAdaptiveBackchannelTrimsBeforeCaptioning(t *testing.T) {
+	a := newAdaptiveTranscriptActivity(t)
+	a.Session.Options.TurnDetection = TurnDetectionModeSTT
+	base := time.Now().Add(-30 * time.Second)
+	a.onAgentSpeechStarted(base.Add(2 * time.Second))
+	a.OnSTTStartOfSpeech(&stt.SpeechEvent{SpeechStartTime: floatPtr(timeToUnixSeconds(base.Add(8 * time.Second)))})
+	for _, e := range []struct {
+		text string
+		at   time.Duration
+	}{{"old", 7 * time.Second}, {"ack", 9500 * time.Millisecond}} {
+		a.OnFinalTranscript(timedGateEvent(e.text, timeToUnixSeconds(base.Add(e.at)), nil))
+	}
+	a.userSpeechStoppedAt = base.Add(9800 * time.Millisecond)
+	a.OnEndOfSpeech(nil)
+	captions := a.Session.UserInputTranscribedEvents()
+	verdict := OverlappingSpeechEvent{OverlapStartedAt: &a.userSpeechStartedAt, DetectedAt: base.Add(10 * time.Second)}
+	if !a.onOverlapSpeechEnded(verdict) || !a.holdSTTWhileAgentSpeaking {
+		t.Fatal("backchannel verdict did not preserve the gate")
+	}
+	if len(captions) != 1 {
+		t.Fatalf("got %d captions, want only ack", len(captions))
+	}
+	if got := <-captions; got.Transcript != "ack" || !got.IsFinal {
+		t.Fatalf("caption = %+v, want final ack", got)
+	}
+	if got := a.pendingFinalEndOfTurnInfo().NewTranscript; got != "" {
+		t.Fatalf("pending transcript = %q, want empty", got)
 	}
 }

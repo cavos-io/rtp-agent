@@ -1016,9 +1016,11 @@ func runLLMFallback(input json.RawMessage) (any, error) {
 			},
 		}, nil
 	case "availability_failed":
-		primary := &fakeScenarioLLM{label: "primary", stream: &fakeScenarioLLMStream{events: []fakeScenarioLLMEvent{
-			{err: errors.New("primary stream failed")},
-		}}}
+		// The background probe is a separate request to the failing provider.
+		primary := &fakeScenarioLLM{label: "primary", streams: []lkllm.LLMStream{
+			&fakeScenarioLLMStream{events: []fakeScenarioLLMEvent{{err: errors.New("primary stream failed")}}},
+			&fakeScenarioLLMStream{events: []fakeScenarioLLMEvent{{err: errors.New("recovery failed")}}},
+		}}
 		fallback := &fakeScenarioLLM{label: "fallback", stream: &fakeScenarioLLMStream{events: []fakeScenarioLLMEvent{
 			{chunk: &lkllm.ChatChunk{Delta: &lkllm.ChoiceDelta{Content: "fallback"}}},
 		}}}

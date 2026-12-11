@@ -459,7 +459,7 @@ func TestTurnTelemetryOTLPExport(t *testing.T) {
 			defer observability.Shutdown(context.Background())
 			ctx, sessionSpan := telemetry.StartSpan(observability.Context(context.Background()), "agent_session")
 			base := &tracedTurnAgent{Agent: NewAgent("test")}
-			base.TurnDetector = WrapTextTurnDetector(legacyTurnDetector{})
+			base.TurnDetector = testTextTurnDetector{}
 			if redacted {
 				base.err = errors.New("private hook input")
 			}

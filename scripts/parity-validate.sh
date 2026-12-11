@@ -23,6 +23,7 @@ Cases:
 
 Environment:
   PARITY_TAGGED_GO  Go executable or launcher for tagged test batches. Defaults to go.
+  PARITY_LIVEKIT_AGENTS_DIR  Override the pinned LiveKit Agents source directory for Python JSON scenarios.
 
 Case types:
   go-test        Runs one Go test as target-side regression evidence.
@@ -45,9 +46,11 @@ source "$REPO_ROOT/scripts/repo-temp-env.sh"
 FIXTURE_ROOT="$REPO_ROOT/scripts/parity-fixtures"
 TEST_CASES_FILE="${PARITY_TEST_CASES_FILE:-$REPO_ROOT/scripts/parity-fixtures/test-cases.tsv}"
 EXPECTED_MANIFEST_HEADER=$'case_name\ttype\tsource_ref\ttarget_ref\tgo_package\tgo_test\tpython_runner\tgo_runner\tinput_json\tcontract\tbehavior\tnotes'
+LIVEKIT_SCENARIO_REVISION=62929fc0682ead75c9cd49f35354c3b2bea4d953
 KEEP_TEMP=0
 LIST_ONLY=0
 declare -a REQUESTED_CASES=()
+declare -A CASE_ROWS=()
 
 while (($#)); do
   case "$1" in
@@ -80,7 +83,6 @@ if (( ${#REQUESTED_CASES[@]} == 0 )); then
 fi
 
 resolve_cases() {
-  validate_manifest_schema
   local requested selected=()
   for requested in "${REQUESTED_CASES[@]}"; do
     case "$requested" in
@@ -109,7 +111,6 @@ resolve_cases() {
 }
 
 list_cases() {
-  validate_manifest_schema
   test_case_names
 }
 
@@ -156,8 +157,7 @@ test_case_names() {
 
 test_case_row() {
   local case_name="$1"
-  [[ -f "$TEST_CASES_FILE" ]] || return 0
-  awk -F '\t' -v name="$case_name" 'NR > 1 && $1 == name { print; exit }' "$TEST_CASES_FILE"
+  printf '%s\n' "${CASE_ROWS[$case_name]:-}"
 }
 
 validate_manifest_schema() {
@@ -180,8 +180,12 @@ validate_manifest_schema() {
 }
 
 case_field() {
-  local case_name="$1" field_number="$2"
-  awk -F '\t' -v name="$case_name" -v field="$field_number" 'NR > 1 && $1 == name { print $field; exit }' "$TEST_CASES_FILE"
+  local case_name="$1" field_number="$2" field index
+  field="${CASE_ROWS[$case_name]:-}"
+  for ((index = 1; index < field_number; index++)); do
+    field="${field#*$'\t'}"
+  done
+  printf '%s\n' "${field%%$'\t'*}"
 }
 
 module_path() {
@@ -289,6 +293,21 @@ run_json_runner() {
   if (( ${#command[@]} == 0 )); then
     echo "[$case_name] empty $runtime runner command" >&2
     return 2
+  fi
+  if [[ "$runner" == 'python3 scripts/parity-runners/python-scenario.py' && -z "${PARITY_LIVEKIT_AGENTS_DIR:-}" ]]; then
+    # Share one immutable source snapshot across all generic Python scenarios.
+    local source_path=livekit-agents/livekit/agents
+    if ! git -C "$REPO_ROOT/refs/agents" archive "$LIVEKIT_SCENARIO_REVISION" "$source_path" |
+      tar -xf - -C "$run_tmp"; then
+      echo "[$case_name] cannot read LiveKit Agents $LIVEKIT_SCENARIO_REVISION from refs/agents" >&2
+      return 1
+    fi
+    export PARITY_LIVEKIT_AGENTS_DIR="$run_tmp/$source_path"
+  elif [[ "$runner" == 'go run ./scripts/parity-runners/go-scenario' ]]; then
+    if [[ ! -x "$run_tmp/go-scenario" ]]; then
+      (cd "$REPO_ROOT" && go build -o "$run_tmp/go-scenario" ./scripts/parity-runners/go-scenario) || return
+    fi
+    command=("$run_tmp/go-scenario")
   fi
   mkdir -p "$REPO_ROOT/.tmp/gocache"
   if ! (
@@ -687,18 +706,26 @@ run_case() {
 
 main() {
   local case_name case_type go_package tags group_key failed=0
-  local cases_file
+  local row run_tmp cases_file
   local -a go_groups=() other_cases=()
   declare -A go_group_seen=()
   declare -A go_group_packages=()
   declare -A go_group_tags=()
   declare -A go_group_cases=()
+  validate_manifest_schema || return
   if (( LIST_ONLY == 1 )); then
     list_cases
     return 0
   fi
-  cases_file="$(mktemp "${TMPDIR:-/tmp}/parity-validate.cases.XXXXXX")"
-  trap 'rm -f "$cases_file"' RETURN
+  # Read the manifest once. Field lookups otherwise rescan it for every test.
+  while IFS= read -r row; do
+    case_name="${row%%$'\t'*}"
+    [[ -n "$case_name" && -z "${CASE_ROWS[$case_name]:-}" ]] || continue
+    CASE_ROWS[$case_name]="$row"
+  done < <(tail -n +2 "$TEST_CASES_FILE")
+  run_tmp="$(mktemp -d "${TMPDIR:-/tmp}/parity-validate.run.XXXXXX")"
+  trap 'rm -rf -- "$run_tmp"' RETURN
+  cases_file="$run_tmp/cases"
   if ! resolve_cases > "$cases_file"; then
     return 2
   fi

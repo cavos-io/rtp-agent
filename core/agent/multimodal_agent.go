@@ -1243,12 +1243,12 @@ func (ma *MultimodalAgent) forwardedRealtimeTextAfterInterruption(ctx context.Co
 	}
 	if ev.PlaybackPosition <= 0 {
 		if activity := session.currentActivity(); activity != nil {
-			activity.holdUserTranscriptsUntil(time.Now())
+			activity.recordPlaybackEnd(time.Now())
 		}
 		return "", ev
 	}
 	if activity := session.currentActivity(); activity != nil {
-		activity.holdUserTranscriptsUntil(time.Now())
+		activity.recordPlaybackEnd(time.Now())
 	}
 	if ev.HasSynchronizedTranscript || ev.SynchronizedTranscript != "" {
 		return ev.SynchronizedTranscript, ev

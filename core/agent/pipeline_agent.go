@@ -69,7 +69,6 @@ type PipelineAgent struct {
 
 	rootCtx context.Context
 	ctx     context.Context
-	cancel  context.CancelFunc
 
 	PublishAudio func(ctx context.Context, frame *model.AudioFrame) error
 }
@@ -104,7 +103,6 @@ func NewPipelineAgent(
 	if chatCtx == nil {
 		chatCtx = llm.NewChatContext()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	return &PipelineAgent{
 		vad:       vad,
 		stt:       stt,
@@ -113,8 +111,7 @@ func NewPipelineAgent(
 		chatCtx:   chatCtx,
 		chatMu:    &sync.Mutex{},
 		audioInCh: make(chan pipelineAudioInput, 100),
-		ctx:       ctx,
-		cancel:    cancel,
+		ctx:       context.Background(),
 	}
 }
 
@@ -127,7 +124,7 @@ func (va *PipelineAgent) Start(ctx context.Context, s *AgentSession) error {
 	} else {
 		va.vadStallTimeout = 0
 	}
-	va.resetGenerationCtxLocked()
+	va.ctx = ctx
 	va.mu.Unlock()
 	if s != nil && s.Options.InterruptionMode == InterruptionModeAdaptive {
 		stream, err := s.Options.InterruptionDetector.Stream(ctx)
@@ -152,28 +149,6 @@ func (va *PipelineAgent) Start(ctx context.Context, s *AgentSession) error {
 	}
 	go va.run(ctx)
 	return nil
-}
-
-func (va *PipelineAgent) resetGenerationCtxLocked() {
-	if va.cancel != nil {
-		va.cancel()
-	}
-	parent := va.rootCtx
-	if parent == nil {
-		parent = context.Background()
-	}
-	va.ctx, va.cancel = context.WithCancel(parent)
-}
-
-func (va *PipelineAgent) resetGenerationCtxUnlessPaused() {
-	if activity := va.session.currentActivity(); activity != nil {
-		if activity.hasActiveFalseInterruptionPause() {
-			return
-		}
-	}
-	va.mu.Lock()
-	va.resetGenerationCtxLocked()
-	va.mu.Unlock()
 }
 
 func (va *PipelineAgent) SetPublishAudio(publish func(ctx context.Context, frame *model.AudioFrame) error) {
@@ -550,7 +525,6 @@ func (va *PipelineAgent) vadLoop(stream vad.VADStream) {
 				va.session.UpdateUserState(UserStateSpeaking)
 			}
 
-			va.resetGenerationCtxUnlessPaused()
 		} else if ev.Type == vad.VADEventEndOfSpeech {
 			va.mu.Lock()
 			va.vadSpeechStarted = false
@@ -2015,7 +1989,7 @@ func (va *PipelineAgent) waitForAssistantPlayout(ctx context.Context, session *A
 		return false
 	}
 	if activity := session.currentActivity(); activity != nil {
-		activity.holdUserTranscriptsUntil(time.Now())
+		activity.recordPlaybackEnd(time.Now())
 	}
 	return true
 }
@@ -2086,7 +2060,7 @@ func (va *PipelineAgent) forwardedAssistantTextAfterInterruption(ctx context.Con
 		return ""
 	}
 	if activity := session.currentActivity(); activity != nil {
-		activity.holdUserTranscriptsUntil(time.Now())
+		activity.recordPlaybackEnd(time.Now())
 	}
 	committed := func(text, source string) string {
 		session.Logger().Infow("interrupted_speech.committed",

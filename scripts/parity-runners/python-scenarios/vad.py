@@ -4,7 +4,7 @@ from common import *  # noqa: F403
 
 
 def load_reference_vad():
-    path = repo_root() / "refs/agents/livekit-agents/livekit/agents/vad.py"  # noqa: F405
+    path = livekit_agents_dir() / "vad.py"  # noqa: F405
 
     livekit_mod = sys.modules.get("livekit") or types.ModuleType("livekit")  # noqa: F405
     rtc_mod = sys.modules.get("livekit.rtc") or types.ModuleType("livekit.rtc")  # noqa: F405

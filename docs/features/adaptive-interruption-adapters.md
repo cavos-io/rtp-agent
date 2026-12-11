@@ -213,8 +213,7 @@ func AdaptiveOptions(apiKey, apiSecret string) agent.AgentSessionOptions {
 
 Pass the selected detector through `AgentSessionOptions.InterruptionDetector` in
 the intended composition root. Preserve the consumer's other session options.
-Adaptive mode requires an STT pipeline, VAD, STT, enabled interruptions, and STT
-audio while the agent speaks (`HalfDuplexSTTWhileSpeaking` must be false).
+Adaptive mode requires an STT pipeline, VAD, STT, and enabled interruptions.
 Manual and realtime-LLM turn detection are rejected. Aligned STT timestamps are
 optional: core supports timed and untimed transcripts. Empty or `vad` interruption
 mode retains VAD behavior. See [session startup](../../core/agent/agent_session.go)

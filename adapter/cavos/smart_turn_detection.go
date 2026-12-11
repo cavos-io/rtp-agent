@@ -44,7 +44,6 @@ type SmartTurn struct {
 	conn               *grpc.ClientConn
 	client             spec.SmartTurnServiceV1Client
 	addr               string
-	sampleRate         int
 	maxAudioSecs       int
 	extractor          *pipecat.WhisperFeatureExtractor
 	mu                 sync.Mutex
@@ -91,14 +90,6 @@ func WithSmartTurnAddr(addr string) SmartTurnOption {
 	}
 }
 
-func WithSmartTurnSampleRate(rate int) SmartTurnOption {
-	return func(s *SmartTurn) {
-		if rate > 0 {
-			s.sampleRate = rate
-		}
-	}
-}
-
 func WithSmartTurnMaxAudioSecs(secs int) SmartTurnOption {
 	return func(s *SmartTurn) {
 		if secs > 0 {
@@ -112,7 +103,6 @@ func NewSmartTurn(opts ...SmartTurnOption) (*SmartTurn, error) {
 		minSilenceDuration: 200 * time.Millisecond,
 		predictionTimeout:  time.Second,
 		addr:               defaultSmartTurnGRPCAddr,
-		sampleRate:         defaultSmartTurnSampleRate,
 		maxAudioSecs:       defaultSmartTurnMaxAudioSecs,
 		extractor:          pipecat.NewWhisperFeatureExtractor(),
 	}
@@ -120,9 +110,6 @@ func NewSmartTurn(opts ...SmartTurnOption) (*SmartTurn, error) {
 		if opt != nil {
 			opt(s)
 		}
-	}
-	if s.sampleRate != defaultSmartTurnSampleRate {
-		return nil, fmt.Errorf("cavos smart turn v3.2 requires %d Hz audio", defaultSmartTurnSampleRate)
 	}
 	conn, err := grpc.NewClient(s.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -140,7 +127,7 @@ func (s *SmartTurn) predict(ctx context.Context, samples []float32) (agent.Audio
 		return agent.AudioTurnResult{}, nil
 	}
 
-	samples = pipecat.SmartTurnAudioWindow(samples, s.maxAudioSecs, s.sampleRate)
+	samples = pipecat.SmartTurnAudioWindow(samples, s.maxAudioSecs, defaultSmartTurnSampleRate)
 
 	s.mu.Lock()
 	features, err := s.extractor.Extract(ctx, samples)

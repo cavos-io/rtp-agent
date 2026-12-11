@@ -15,10 +15,10 @@ func TestAdaptiveVADOwnershipLogsFirstTrigger(t *testing.T) {
 				t.Fatal(err)
 			}
 			base := time.Now()
-			a.armBackchannelBoundary(base)
+			a.onAgentSpeechStarted(base)
 			if source == "start_cooldown" {
-				a.startAdaptiveOverlap(base.Add(100 * time.Millisecond), nil)
-				a.startAdaptiveOverlap(base.Add(200 * time.Millisecond), nil)
+				a.startAdaptiveOverlap(base.Add(100*time.Millisecond), nil)
+				a.startAdaptiveOverlap(base.Add(200*time.Millisecond), nil)
 			} else {
 				a.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "Oke.", Confidence: 1}}})
 			}
@@ -48,9 +48,8 @@ func TestAdaptiveVADOwnershipLogsFirstTrigger(t *testing.T) {
 
 func TestInterruptionPauseLogsTrigger(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	a.adaptiveVADOwned.Store(true)
-	a.restoreAudioActivityInterruption()
 	log := &recordingLogger{}
 	if err := a.Session.SetLogger(log); err != nil {
 		t.Fatal(err)
@@ -59,7 +58,7 @@ func TestInterruptionPauseLogsTrigger(t *testing.T) {
 	speech := NewSpeechHandle(true, DefaultInputDetails())
 	a.currentSpeech = speech
 	defer speech.MarkDone()
-	a.interruptByAudioActivity("final transcript", "transcript", "Oke.", time.Time{})
+	a.interruptByAudioActivity("final transcript", "transcript", "Oke.")
 	fields := log.infoFields["false_interruption.paused"]
 	if fields["trigger"] != "final transcript" || fields["adaptive_vad_owned"] != true {
 		t.Fatalf("pause attribution = %#v", fields)
@@ -69,7 +68,7 @@ func TestInterruptionPauseLogsTrigger(t *testing.T) {
 
 func TestAdaptiveModelPauseLogsVerdictTrigger(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.armBackchannelBoundary(time.Now().Add(-2 * time.Second))
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
 	log := &recordingLogger{}
 	if err := a.Session.SetLogger(log); err != nil {
 		t.Fatal(err)
