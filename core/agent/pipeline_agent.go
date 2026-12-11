@@ -63,6 +63,7 @@ type PipelineAgent struct {
 	sttFinalMu         sync.Mutex
 	finalizingSTT      map[stt.RecognizeStream]*finalizingSTTTurn
 	lastSTTFrame       *model.AudioFrame
+	sttTurnAudio       []sttTurnFrame
 	recovery           *sttRecoveryCoordinator
 	interruptionStream atomic.Value
 	adaptiveFailed     atomic.Bool
@@ -447,6 +448,9 @@ func (va *PipelineAgent) pushSTTFrame(frame *model.AudioFrame) error {
 		NumChannels:       sttFrame.NumChannels,
 		SamplesPerChannel: sttFrame.SamplesPerChannel,
 		ParticipantID:     sttFrame.ParticipantID,
+	}
+	if _, ok := sttStream.(stt.InputEnding); ok {
+		va.keepSTTTurnAudio(sttFrame, time.Now())
 	}
 	va.mu.Unlock()
 

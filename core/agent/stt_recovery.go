@@ -196,6 +196,10 @@ func recognizeRecovery(ctx context.Context, factory STTRecoveryFactory, frames [
 		return nil, fmt.Errorf("STT recovery factory returned nil provider")
 	}
 	defer stt.Close(provider)
+	return recognizeFrames(ctx, provider, frames, language)
+}
+
+func recognizeFrames(ctx context.Context, provider stt.STT, frames []*model.AudioFrame, language string) (*stt.SpeechEvent, error) {
 	if !provider.Capabilities().Streaming {
 		event, err := provider.Recognize(ctx, frames, language)
 		if err != nil || !nonblankRecoveryFinal(event) {
@@ -213,24 +217,34 @@ func recognizeRecovery(ctx context.Context, factory STTRecoveryFactory, frames [
 			return nil, err
 		}
 	}
-	if ending, ok := stream.(stt.InputEnding); ok {
+	ending, ended := stream.(stt.InputEnding)
+	if ended {
 		if err := ending.EndInput(); err != nil {
 			return nil, err
 		}
 	} else if err := stream.Flush(); err != nil {
 		return nil, err
 	}
+	var final *stt.SpeechEvent
 	for {
 		event, err := stream.Next()
 		if err != nil {
-			if err == io.EOF {
-				return nil, nil
+			if final != nil || err == io.EOF {
+				return final, nil
 			}
 			return nil, err
 		}
-		if nonblankRecoveryFinal(event) {
-			return event, nil
+		if !nonblankRecoveryFinal(event) {
+			continue
 		}
+		if final == nil {
+			if !ended {
+				return event, nil
+			}
+			final = event
+			continue
+		}
+		final.Alternatives[0].Text = strings.TrimSpace(final.Alternatives[0].Text + " " + event.Alternatives[0].Text)
 	}
 }
 
