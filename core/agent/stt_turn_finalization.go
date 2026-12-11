@@ -7,17 +7,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cavos-io/rtp-agent/core/audio/model"
 	"github.com/cavos-io/rtp-agent/core/stt"
 )
 
 const (
 	sttIncompleteTurnFinalizationDelay = 2500 * time.Millisecond
 	sttTurnDrainTimeout                = 4 * time.Second
+	sttTurnAudioWindow                 = 15 * time.Second
+	sttTurnAudioPreroll                = 500 * time.Millisecond
 )
+
+type sttTurnFrame struct {
+	at    time.Time
+	frame *model.AudioFrame
+}
 
 type finalizingSTTTurn struct {
 	activity *AgentActivity
 	info     EndOfTurnInfo
+	provider stt.STT
+	audio    []*model.AudioFrame
 	timer    *time.Timer
 	cancel   context.CancelFunc
 	expired  bool
@@ -100,7 +110,10 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 	info.detachedSpan = a.Session.userTurnSpan
 	a.Session.userTurnSpan, a.Session.userTurnCtx = nil, nil
 
-	turn = &finalizingSTTTurn{activity: a, info: info, cancel: va.sttStreamCancel}
+	turn = &finalizingSTTTurn{
+		activity: a, info: info, cancel: va.sttStreamCancel,
+		provider: provider, audio: va.sttTurnAudioSince(startedAt),
+	}
 	if va.finalizingSTT == nil {
 		va.finalizingSTT = make(map[stt.RecognizeStream]*finalizingSTTTurn)
 	}
@@ -160,7 +173,8 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 	}
 	_ = stream.Close()
 
-	if expired || turn.info.NewTranscript == "" || !errors.Is(err, io.EOF) || turn.activity.ctx.Err() != nil {
+	if expired || !errors.Is(err, io.EOF) || turn.activity.ctx.Err() != nil ||
+		(turn.info.NewTranscript == "" && !va.recognizeFinalizedSTTTurn(turn)) {
 		if turn.info.detachedSpan != nil {
 			turn.info.detachedSpan.End()
 		}
@@ -177,4 +191,52 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 		turn.activity.Session.Logger().Warnw("failed to complete finalized STT turn", err)
 	}
 	return true
+}
+
+func (va *PipelineAgent) recognizeFinalizedSTTTurn(turn *finalizingSTTTurn) bool {
+	logger := turn.activity.Session.Logger()
+	logger.Infow("STT turn finalization returned no transcript, recognizing turn audio again", "frames", len(turn.audio))
+	if len(turn.audio) == 0 || turn.provider == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(turn.activity.ctx, sttRecoveryTimeout)
+	defer cancel()
+	event, err := recognizeFrames(ctx, turn.provider, turn.audio, "")
+	if err != nil || event == nil {
+		logger.Warnw("STT turn audio recognition found no transcript", err)
+		return false
+	}
+	if event.RequestID != "" {
+		turn.info.sttRequestIDs = append(turn.info.sttRequestIDs, event.RequestID)
+	}
+	alt := event.Alternatives[0]
+	turn.info.NewTranscript = strings.TrimSpace(alt.Text)
+	turn.info.TranscriptConfidence = alt.Confidence
+	turn.info.Language = alt.Language
+	return true
+}
+
+func (va *PipelineAgent) keepSTTTurnAudio(frame *model.AudioFrame, now time.Time) {
+	clone := *frame
+	clone.Data = append([]byte(nil), frame.Data...)
+	va.sttTurnAudio = append(va.sttTurnAudio, sttTurnFrame{at: now, frame: &clone})
+	drop := 0
+	for drop < len(va.sttTurnAudio) && now.Sub(va.sttTurnAudio[drop].at) > sttTurnAudioWindow {
+		drop++
+	}
+	va.sttTurnAudio = va.sttTurnAudio[drop:]
+}
+
+func (va *PipelineAgent) sttTurnAudioSince(startedAt time.Time) []*model.AudioFrame {
+	if startedAt.IsZero() {
+		return nil
+	}
+	from := startedAt.Add(-sttTurnAudioPreroll)
+	var frames []*model.AudioFrame
+	for _, kept := range va.sttTurnAudio {
+		if !kept.at.Before(from) {
+			frames = append(frames, kept.frame)
+		}
+	}
+	return frames
 }

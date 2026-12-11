@@ -54,10 +54,14 @@ func TestTurnFinalizationKeepsIncompleteSpeechAndRoutesLateFinal(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
 		complete, nativeFinal bool
+		empty                 bool
+		recovered             string
 	}{
 		{name: "confirmed", complete: true},
 		{name: "incomplete deadline"},
 		{name: "native final cancels deadline", nativeFinal: true},
+		{name: "empty finalization recognizes turn audio", complete: true, empty: true, recovered: "pesanan apa ya"},
+		{name: "empty finalization and empty recognition", complete: true, empty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -93,6 +97,9 @@ func TestTurnFinalizationKeepsIncompleteSpeechAndRoutesLateFinal(t *testing.T) {
 					synctest.Wait()
 				}
 				old := <-provider.creates
+				pipeline.OnAudioFrame(ctx, &model.AudioFrame{Data: []byte{2, 0}, SampleRate: 16000, NumChannels: 1, SamplesPerChannel: 1})
+				time.Sleep(time.Second)
+				synctest.Wait()
 				start()
 				pause(false)
 				// VAD reports the end 250 ms after actual speech stops. Audio
@@ -141,6 +148,38 @@ func TestTurnFinalizationKeepsIncompleteSpeechAndRoutesLateFinal(t *testing.T) {
 				case <-old.ended:
 				default:
 					t.Fatal("turn was not half-closed at the deadline")
+				}
+				if tc.empty {
+					close(old.results)
+					synctest.Wait()
+					<-provider.creates
+					fallback := <-provider.creates
+					select {
+					case <-fallback.ended:
+					default:
+						t.Fatal("turn audio stream was not half-closed")
+					}
+					if len(fallback.frames) != 1 {
+						t.Fatalf("turn audio stream got %d frames, want 1", len(fallback.frames))
+					}
+					if tc.recovered != "" {
+						fallback.results <- &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: tc.recovered, Language: "id-ID", Confidence: 1}}}
+					}
+					close(fallback.results)
+					synctest.Wait()
+					if tc.recovered == "" {
+						if len(base.turns) != 0 {
+							t.Fatalf("got %d commits, want none", len(base.turns))
+						}
+						return
+					}
+					if len(base.turns) != 1 {
+						t.Fatalf("got %d commits, want one", len(base.turns))
+					}
+					if got := (<-base.turns).TextContent(); got != tc.recovered {
+						t.Fatalf("recovered turn = %q", got)
+					}
+					return
 				}
 				start()
 				for _, text := range []string{"saya mau bayar", "besok pagi"} {
