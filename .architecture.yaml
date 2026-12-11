@@ -301,6 +301,7 @@ fileContractRules:
     files:
       include:
         - adapter/*/tts.go
+        - adapter/google/beta/tts.go
     require:
       siblingFiles:
         - tts_test.go
@@ -327,6 +328,7 @@ fileContractRules:
     files:
       include:
         - adapter/*/tts.go
+        - adapter/google/beta/tts.go
       exclude:
         - adapter/clova/tts.go
     require:

@@ -5647,3 +5647,47 @@ func TestAzureSTTImplementsInterface(t *testing.T) {
 	}
 	var _ stt.STT = provider
 }
+
+func TestAzureTTSWrapsTextInConfiguredElements(t *testing.T) {
+	elements := WithAzureTTSElements([]AzureTTSElement{
+		{Name: "mstts:express-as", Attributes: map[string]string{"styledegree": "1.5", "style": `a"<&b`}},
+		{Name: "emphasis", Attributes: map[string]string{"level": "strong"}},
+	})
+	want := `<voice name="en-US-AvaNeural"><mstts:express-as style="a&#34;&lt;&amp;b" styledegree="1.5"><emphasis level="strong"><prosody rate="fast"><phoneme alphabet="ipa" ph="x">hi</phoneme></prosody></emphasis></mstts:express-as></voice>`
+	prosody := WithAzureTTSProsody(AzureTTSProsody{Rate: "fast"})
+
+	constructed, err := NewAzureTTSWithOptions("key", "eastus", "en-US-AvaNeural", elements, prosody)
+	if err != nil {
+		t.Fatalf("NewAzureTTSWithOptions error = %v", err)
+	}
+	updated, err := NewAzureTTSWithOptions("key", "eastus", "en-US-AvaNeural")
+	if err != nil {
+		t.Fatalf("NewAzureTTSWithOptions error = %v", err)
+	}
+	if err := updated.UpdateOptions("", "", elements, prosody); err != nil {
+		t.Fatalf("UpdateOptions error = %v", err)
+	}
+	if err := updated.UpdateOptions("", "en-US"); err != nil {
+		t.Fatalf("UpdateOptions error = %v", err)
+	}
+	for name, provider := range map[string]*TTS{"constructed": constructed, "updated": updated} {
+		ssml := buildAzureTTSSSML(provider, "en-US", `<phoneme alphabet="ipa" ph="x">hi</phoneme>`)
+		if !strings.Contains(ssml, want) {
+			t.Fatalf("%s SSML = %s, want %s", name, ssml, want)
+		}
+	}
+}
+
+func TestAzureTTSRejectsInvalidElementNames(t *testing.T) {
+	for _, element := range []AzureTTSElement{
+		{},
+		{Name: "a b"},
+		{Name: "voice><x"},
+		{Name: "a:b:c"},
+		{Name: "prosody", Attributes: map[string]string{`rate="1" x`: "1"}},
+	} {
+		if _, err := NewAzureTTSWithOptions("key", "eastus", "v", WithAzureTTSElements([]AzureTTSElement{element})); err == nil {
+			t.Fatalf("element %#v accepted, want error", element)
+		}
+	}
+}
