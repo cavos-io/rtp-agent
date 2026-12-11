@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,6 +250,12 @@ func (a *AgentActivity) activeAdaptiveVADStart() time.Time {
 // timestamps are deliberately ignored here: ingress has already normalized any
 // supported timing against the originating stream, before events were buffered.
 func (a *AgentActivity) trimAdaptiveTranscripts(resolvedAt, vadStartedAt time.Time) {
+	a.userTurnMu.Lock()
+	defer a.userTurnMu.Unlock()
+	a.trimAdaptiveTranscriptsLocked(resolvedAt, vadStartedAt)
+}
+
+func (a *AgentActivity) trimAdaptiveTranscriptsLocked(resolvedAt, vadStartedAt time.Time) {
 	if resolvedAt.IsZero() {
 		return
 	}
@@ -256,8 +263,6 @@ func (a *AgentActivity) trimAdaptiveTranscripts(resolvedAt, vadStartedAt time.Ti
 	if !vadStartedAt.IsZero() && vadStartedAt.Before(cutoff) {
 		cutoff = vadStartedAt
 	}
-	a.userTurnMu.Lock()
-	defer a.userTurnMu.Unlock()
 	agentStart := a.adaptiveAgentSpeechStartedAt
 	if !agentStart.IsZero() && agentStart.After(cutoff) {
 		cutoff = agentStart
@@ -280,15 +285,21 @@ func (a *AgentActivity) trimAdaptiveTranscripts(resolvedAt, vadStartedAt time.Ti
 func (a *AgentActivity) releaseAdaptiveTranscripts(resolvedAt, vadStartedAt time.Time) {
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = false
+	a.trimAdaptiveTranscriptsLocked(resolvedAt, vadStartedAt)
 	a.userTurnMu.Unlock()
-	a.trimAdaptiveTranscripts(resolvedAt, vadStartedAt)
 	a.flushHeldSTTEvents()
 }
 
 // Guarded by userTurnMu. Keep resolved segments for finals delivered after the
 // next onset or after playback ends; receipt time cannot identify those finals.
 type adaptiveBackchannelSegment struct {
-	start, end time.Time
+	start, end, nextStart time.Time
+}
+
+func (s adaptiveBackchannelSegment) contains(at float64) bool {
+	return at >= timeToUnixSeconds(s.start) &&
+		(s.end.IsZero() || at <= timeToUnixSeconds(s.end)) &&
+		(s.nextStart.IsZero() || at < timeToUnixSeconds(s.nextStart))
 }
 
 func (a *AgentActivity) filterAdaptiveBackchannelTranscript(ev *stt.SpeechEvent) (*stt.SpeechEvent, bool) {
@@ -312,14 +323,6 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.Speech
 	if len(a.adaptiveBackchannelSegments) == 0 {
 		return ev, false
 	}
-	contains := func(at float64) bool {
-		for _, segment := range a.adaptiveBackchannelSegments {
-			if at >= timeToUnixSeconds(segment.start) && (segment.end.IsZero() || at <= timeToUnixSeconds(segment.end)) {
-				return true
-			}
-		}
-		return false
-	}
 	data := ev.Alternatives[0]
 	if ev.SpeechStartTime != nil && len(data.Words) > 0 {
 		// Ingress supplies an absolute anchor; provider word offsets stay relative
@@ -327,7 +330,10 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.Speech
 		origin := *ev.SpeechStartTime - data.StartTime
 		words := make([]stt.TimedString, 0, len(data.Words))
 		for _, word := range data.Words {
-			if !contains(origin + (word.StartTime+word.EndTime)/2) {
+			midpoint := origin + (word.StartTime+word.EndTime)/2
+			if !slices.ContainsFunc(a.adaptiveBackchannelSegments, func(segment adaptiveBackchannelSegment) bool {
+				return segment.contains(midpoint)
+			}) {
 				words = append(words, word)
 			}
 		}
@@ -350,20 +356,42 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.Speech
 		filtered.SpeechStartTime, filtered.SpeechEndTime = &start, &end
 		return filtered, true
 	}
-	if ev.SpeechStartTime != nil && contains(*ev.SpeechStartTime) &&
-		(ev.SpeechEndTime == nil || contains(*ev.SpeechEndTime)) {
-		return nil, true
+	for _, segment := range a.adaptiveBackchannelSegments {
+		switch {
+		case ev.SpeechStartTime != nil:
+			if segment.contains(*ev.SpeechStartTime) && (ev.SpeechEndTime == nil || segment.contains(*ev.SpeechEndTime)) {
+				return nil, true
+			}
+		case ev.SpeechEndTime != nil:
+			if segment.contains(*ev.SpeechEndTime) {
+				return nil, true
+			}
+		case !segment.end.IsZero() && !segment.nextStart.IsZero() &&
+			!ev.AudioSubmittedAt.IsZero() && !ev.AudioSubmittedAt.Before(segment.start) && ev.AudioSubmittedAt.Before(segment.nextStart):
+			// Batch recognition was already working on this audio before the next onset.
+			return nil, true
+		}
 	}
-	// Unaligned providers cannot distinguish a delayed old final after a new
-	// onset. Only discard while the current speech epoch is confirmed BC.
-	if ev.SpeechStartTime == nil && a.adaptiveBackchannelConfirmed.Load() {
-		return nil, true
+	// Within the confirmed speech epoch, retain the fallback for untimed STT.
+	if ev.SpeechStartTime == nil && ev.SpeechEndTime == nil && a.adaptiveBackchannelConfirmed.Load() {
+		current := a.adaptiveBackchannelSegments[len(a.adaptiveBackchannelSegments)-1]
+		if ev.AudioSubmittedAt.IsZero() || !ev.AudioSubmittedAt.Before(current.start) {
+			return nil, true
+		}
 	}
 	return ev, false
 }
 
-func (a *AgentActivity) discardAdaptiveBackchannelTranscripts() {
+// resolveAdaptiveBackchannel runs under speechBoundaryMu.
+func (a *AgentActivity) resolveAdaptiveBackchannel(resolvedAt time.Time) {
 	a.userTurnMu.Lock()
+	segment := adaptiveBackchannelSegment{start: a.userSpeechStartedAt}
+	if !a.isUserSpeaking() {
+		segment.end = a.userSpeechStoppedAt
+	}
+	a.adaptiveBackchannelSegments = append(a.adaptiveBackchannelSegments, segment)
+	a.adaptiveBackchannelConfirmed.Store(true)
+	a.trimAdaptiveTranscriptsLocked(resolvedAt, a.adaptiveActiveVADStartedAt)
 	var displayed []*stt.SpeechEvent
 	kept := a.heldSTTEvents[:0]
 	for _, ev := range a.heldSTTEvents {

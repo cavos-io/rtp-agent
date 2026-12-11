@@ -131,11 +131,12 @@
       ]
     },
     {
-      "name": "backchannel retains recent suffix behind gate",
+      "name": "backchannel keeps gate closed and retains the recent suffix through trim",
       "action": "backchannel",
       "agent": 2,
       "resolved": 10,
       "overlap": 8,
+      "go_captions": ["ack"],
       "events": [
         {
           "id": "old",

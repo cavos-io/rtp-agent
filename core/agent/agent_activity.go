@@ -1916,7 +1916,6 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 	if !wasSpeaking {
 		if !replay {
 			a.adaptiveOverlapPending.Store(false)
-			a.adaptiveBackchannelConfirmed.Store(false)
 		}
 		a.falseInterruptionMu.Lock()
 		a.userTurnSeq++
@@ -1928,6 +1927,12 @@ func (a *AgentActivity) processStartOfSpeech(ev *vad.VADEvent, sttStartedAt *flo
 			a.Session.mu.Lock()
 		}
 		a.userTurnMu.Lock()
+		if !replay {
+			a.adaptiveBackchannelConfirmed.Store(false)
+			if n := len(a.adaptiveBackchannelSegments); n > 0 && a.adaptiveBackchannelSegments[n-1].nextStart.IsZero() {
+				a.adaptiveBackchannelSegments[n-1].nextStart = startedAt
+			}
+		}
 		a.finishResolvedEmptyUserTurn(startedAt)
 		a.endOnlyTranscriptCutoff = time.Time{}
 		var completed *EndOfTurnInfo
@@ -2156,14 +2161,7 @@ func (a *AgentActivity) onOverlapSpeechEnded(ev OverlappingSpeechEvent) bool {
 	a.adaptiveOverlapStartedAt.Store(0)
 	a.finishDeferredEndpointing(!ev.IsInterruption)
 	if a.adaptiveInterruptionActive() && !ev.IsInterruption {
-		a.adaptiveBackchannelConfirmed.Store(true)
-		a.userTurnMu.Lock()
-		a.adaptiveBackchannelSegments = append(a.adaptiveBackchannelSegments, adaptiveBackchannelSegment{
-			start: a.userSpeechStartedAt, end: a.userSpeechStoppedAt,
-		})
-		a.userTurnMu.Unlock()
-		a.discardAdaptiveBackchannelTranscripts()
-		a.trimAdaptiveTranscripts(ev.DetectedAt, a.activeAdaptiveVADStart())
+		a.resolveAdaptiveBackchannel(ev.DetectedAt)
 		a.finishBackchannelUserTurn()
 		a.Session.turnStream.discardBackchannel(a)
 	}

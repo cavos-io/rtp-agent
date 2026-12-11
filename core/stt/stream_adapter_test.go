@@ -1097,6 +1097,7 @@ func TestStreamAdapterDoesNotReadNextVADEventBeforeFinalTranscript(t *testing.T)
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("timed out waiting for Recognize")
 	}
+	recognizingAt := time.Now()
 
 	nextCh := make(chan *SpeechEvent, 1)
 	errCh := make(chan error, 1)
@@ -1126,6 +1127,9 @@ func TestStreamAdapterDoesNotReadNextVADEventBeforeFinalTranscript(t *testing.T)
 		}
 		if len(event.Alternatives) != 1 || event.Alternatives[0].Text != "first turn" {
 			t.Fatalf("final alternatives = %#v, want first turn", event.Alternatives)
+		}
+		if event.AudioSubmittedAt.IsZero() || event.AudioSubmittedAt.After(recognizingAt) {
+			t.Fatalf("audio submission time = %v, want at or before %v", event.AudioSubmittedAt, recognizingAt)
 		}
 	case err := <-errCh:
 		t.Fatalf("Next returned error: %v", err)

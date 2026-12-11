@@ -188,7 +188,9 @@ type SpeechEvent struct {
 	SpeechStartTime  *float64          `json:"speech_start_time"`
 	SpeechEndTime    *float64          `json:"speech_end_time,omitempty"`
 	ReceivedAt       time.Time         `json:"-"`
-	Interrupted      bool              `json:"-"`
+	// AudioSubmittedAt is an upper bound on the capture time of audio sent for batch recognition.
+	AudioSubmittedAt time.Time `json:"-"`
+	Interrupted      bool      `json:"-"`
 }
 
 func (e SpeechEvent) MarshalJSON() ([]byte, error) {
