@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// Replay startup audio before live input. Drain live PCM while waiting so the
-// runtime's short delivery queue cannot overflow during the startup grace period.
+// Replay startup audio before live input. Collect live PCM in a bounded buffer
+// while waiting for startup audio.
 func replayPreConnect(ctx context.Context, frames <-chan native.Frame, buffered <-chan native.PreConnectAudio, timeout time.Duration, aux <-chan native.RecordingFrame, record func(native.RecordingFrame), consume func(context.Context, *model.AudioFrame)) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
