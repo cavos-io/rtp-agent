@@ -32,30 +32,39 @@ type finalizingSTTTurn struct {
 	timer           *time.Timer
 	cancel          context.CancelFunc
 	drainErr        error
-	batch           bool
+	mergeSegments   bool
 	finalAt         time.Time
 	confidenceSum   float64
 	confidenceCount int
 	backchannels    []adaptiveBackchannelSegment
-	previousBatch   <-chan struct{}
-	batchDone       chan struct{}
+	previousDrain   <-chan struct{}
+	drainDone       chan struct{}
 }
 
 func (va *PipelineAgent) supportsSTTTurnFinalization() bool {
 	va.mu.Lock()
 	defer va.mu.Unlock()
-	provider, ok := va.stt.(stt.TurnFinalizationProvider)
+	return va.supportsSTTTurnFinalizationLocked()
+}
+
+func (va *PipelineAgent) supportsSTTTurnFinalizationLocked() bool {
+	provider, ok := va.sttStreamProvider.(stt.TurnFinalizationProvider)
 	_, canEnd := va.sttStream.(stt.InputEnding)
 	return ok && canEnd && va.sttStreamCancel != nil && provider.SupportsTurnFinalization()
 }
 
-func (va *PipelineAgent) batchSTTTurnStream() stt.RecognizeStream {
+func (va *PipelineAgent) sttTurnDrainStream(finalBeforeLatestSpeech bool) stt.RecognizeStream {
 	if va == nil {
 		return nil
 	}
 	va.mu.Lock()
 	defer va.mu.Unlock()
 	if _, ok := va.sttStream.(*stt.StreamAdapterWrapper); ok {
+		return va.sttStream
+	}
+	// A streaming provider can have finalized an earlier segment while the
+	// most recent speech is still awaiting a result.
+	if finalBeforeLatestSpeech && va.supportsSTTTurnFinalizationLocked() {
 		return va.sttStream
 	}
 	return nil
@@ -67,12 +76,12 @@ func (va *PipelineAgent) isFinalizingSTTStream(stream stt.RecognizeStream) bool 
 	return va.finalizingSTT[stream] != nil
 }
 
-func (va *PipelineAgent) batchTurnPending() bool {
+func (va *PipelineAgent) sttTurnDrainPending() bool {
 	if va == nil {
 		return false
 	}
 	va.mu.Lock()
-	done := va.batchTurnDone
+	done := va.sttTurnDrainDone
 	va.mu.Unlock()
 	if done == nil {
 		return false
@@ -85,13 +94,13 @@ func (va *PipelineAgent) batchTurnPending() bool {
 	}
 }
 
-func (va *PipelineAgent) finalizeBatchSTTTurn(ctx context.Context, a *AgentActivity, epoch uint64, batchStream stt.RecognizeStream, attempt *eouTraceAttempt) {
+func (va *PipelineAgent) drainSTTTurn(ctx context.Context, a *AgentActivity, epoch uint64, drainStream stt.RecognizeStream, attempt *eouTraceAttempt) {
 	// The VAD callback can run before its last frame has reached the STT
 	// adapter. Queue the stream swap behind the audio that triggered endpointing.
 	done := make(chan struct{})
 	queued := pipelineAudioInput{flush: func() {
 		defer close(done)
-		va.finalizeSTTTurn(ctx, a, epoch, batchStream, attempt)
+		va.finalizeSTTTurn(ctx, a, epoch, drainStream, attempt)
 	}}
 	va.mu.Lock()
 	root := va.rootCtx
@@ -113,13 +122,13 @@ func (va *PipelineAgent) finalizeBatchSTTTurn(ctx context.Context, a *AgentActiv
 	}
 }
 
-func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, epoch uint64, batchStream stt.RecognizeStream, attempt *eouTraceAttempt) {
+func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, epoch uint64, drainStream stt.RecognizeStream, attempt *eouTraceAttempt) {
 	va.mu.Lock()
 	old, provider, root := va.sttStream, va.sttStreamProvider, va.rootCtx
 	va.mu.Unlock()
 	ending, ok := old.(stt.InputEnding)
-	batch := batchStream != nil
-	if !ok || provider == nil || root == nil || ctx.Err() != nil || (batch && old != batchStream) {
+	mergeSegments := drainStream != nil
+	if !ok || provider == nil || root == nil || ctx.Err() != nil || (mergeSegments && old != drainStream) {
 		return
 	}
 
@@ -154,8 +163,8 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 				_ = old.Close()
 			}
 		}
-		// EndInput on a batch stream may wait for room in its input queue.
-		if batch {
+		// EndInput can block while sending the final buffered audio.
+		if mergeSegments {
 			go endInput()
 		} else {
 			endInput()
@@ -170,10 +179,10 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 	defer va.sttWriteMu.Unlock()
 
 	if ctx.Err() != nil || a.speechEpoch() != epoch || a.isUserSpeaking() ||
-		(!batch && a.pendingFinalTranscriptPresent()) || a.Session.isTearingDown() {
+		(!mergeSegments && a.pendingFinalTranscriptPresent()) || a.Session.isTearingDown() {
 		return
 	}
-	if batch && (a.adaptiveOverlapPending.Load() || a.adaptiveBackchannelConfirmed.Load() && !a.pendingFinalTranscriptPresent()) {
+	if mergeSegments && (a.adaptiveOverlapPending.Load() || a.adaptiveBackchannelConfirmed.Load() && !a.pendingFinalTranscriptPresent()) {
 		return
 	}
 	var finalAt time.Time
@@ -193,7 +202,7 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 		StartedSpeakingAt: &started, StoppedSpeakingAt: &stopped,
 		detectorCommitted: true, sttRequestIDs: a.pendingSTTRequestIDs,
 	}
-	if batch {
+	if mergeSegments {
 		info.NewTranscript = a.pendingUserTranscript
 		info.Language = a.pendingUserLanguage
 		info.TranscriptConfidence = a.pendingTranscriptConfidence
@@ -223,15 +232,15 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 
 	turn = &finalizingSTTTurn{
 		activity: a, info: info, cancel: va.sttStreamCancel,
-		provider: provider, batch: batch, finalAt: finalAt,
+		provider: provider, mergeSegments: mergeSegments, finalAt: finalAt,
 		confidenceSum: confidenceSum, confidenceCount: confidenceCount,
 		backchannels: backchannels,
 	}
-	if !batch {
+	if !mergeSegments {
 		turn.audio = va.sttTurnAudioSince(startedAt)
 	} else {
-		turn.previousBatch, turn.batchDone = va.batchTurnDone, make(chan struct{})
-		va.batchTurnDone = turn.batchDone
+		turn.previousDrain, turn.drainDone = va.sttTurnDrainDone, make(chan struct{})
+		va.sttTurnDrainDone = turn.drainDone
 	}
 	if va.finalizingSTT == nil {
 		va.finalizingSTT = make(map[stt.RecognizeStream]*finalizingSTTTurn)
@@ -254,7 +263,7 @@ func (va *PipelineAgent) finalizeSTTTurn(ctx context.Context, a *AgentActivity, 
 	va.mu.Unlock()
 	a.Session.mu.Unlock()
 	a.clearPendingUserTurn()
-	if batch {
+	if mergeSegments {
 		a.turnTelemetry.finish(attempt, "stt_draining", time.Time{})
 	}
 	a.clearCommittedSpeechTiming(epoch)
@@ -279,12 +288,12 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 			turn.info.sttEvents = append(turn.info.sttEvents, traceSpeechEvent(event))
 		}
 		if event.Type == stt.SpeechEventFinalTranscript && len(event.Alternatives) > 0 {
-			if turn.batch {
+			if turn.mergeSegments {
 				input := userInputFromSTT(event)
 				transcript = &input
 				event, _ = filterBackchannelSegments(event, turn.backchannels, false)
 				if event != nil {
-					turn.appendBatchTranscript(event)
+					turn.appendSegmentTranscript(event)
 				}
 			} else if alt := event.Alternatives[0]; strings.TrimSpace(alt.Text) != "" {
 				text := strings.TrimSpace(alt.Text)
@@ -306,7 +315,7 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 		turn.timer.Stop()
 		turn.timer = nil
 	}
-	if !turn.batch {
+	if !turn.mergeSegments {
 		if turn.drainErr != nil {
 			err = turn.drainErr
 		}
@@ -318,17 +327,17 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 	}
 	_ = stream.Close()
 
-	if turn.batch {
+	if turn.mergeSegments {
 		defer func() {
 			va.mu.Lock()
 			delete(va.finalizingSTT, stream)
 			va.mu.Unlock()
-			close(turn.batchDone)
+			close(turn.drainDone)
 			turn.activity.notifyUserTurnUpdated()
 		}()
-		if turn.previousBatch != nil {
+		if turn.previousDrain != nil {
 			select {
-			case <-turn.previousBatch:
+			case <-turn.previousDrain:
 			case <-turn.activity.ctx.Done():
 			}
 		}
@@ -338,11 +347,11 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 		}
 		va.mu.Unlock()
 	}
-	if turn.batch && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !turn.activity.Session.isTearingDown() {
-		va.emitError(stt.NewSTTError(turn.provider.Label(), fmt.Errorf("incomplete batch STT turn: %w", err), true), turn.provider)
+	if turn.mergeSegments && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !turn.activity.Session.isTearingDown() {
+		va.emitError(stt.NewSTTError(turn.provider.Label(), fmt.Errorf("incomplete STT turn: %w", err), true), turn.provider)
 	}
 	if !errors.Is(err, io.EOF) || turn.activity.ctx.Err() != nil ||
-		(turn.info.NewTranscript == "" && (turn.batch || !va.recognizeFinalizedSTTTurn(turn))) {
+		(turn.info.NewTranscript == "" && (turn.mergeSegments || !va.recognizeFinalizedSTTTurn(turn))) {
 		if turn.info.detachedSpan != nil {
 			stampSTTEvents(turn.info.detachedSpan, turn.info.sttEvents)
 			turn.info.detachedSpan.End()
@@ -357,7 +366,7 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 		turn.info.TranscriptionDelay = max(0, finalAt.Sub(unixSecondsToTime(*turn.info.StoppedSpeakingAt)).Seconds())
 		turn.info.TranscriptionDelaySet = true
 	}
-	if !turn.batch {
+	if !turn.mergeSegments {
 		turn.activity.Session.EmitUserInputTranscribed(UserInputTranscribedEvent{
 			Language: turn.info.Language, Transcript: turn.info.NewTranscript, IsFinal: true,
 		})
@@ -368,7 +377,7 @@ func (va *PipelineAgent) handleFinalizingSTTEvent(stream stt.RecognizeStream, ev
 	return true
 }
 
-func (turn *finalizingSTTTurn) appendBatchTranscript(event *stt.SpeechEvent) {
+func (turn *finalizingSTTTurn) appendSegmentTranscript(event *stt.SpeechEvent) {
 	alt := event.Alternatives[0]
 	text := strings.TrimSpace(alt.Text)
 	if text == "" || rejectsZeroConfidenceTranscript(text, alt.Confidence) {

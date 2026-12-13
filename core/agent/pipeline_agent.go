@@ -62,7 +62,7 @@ type PipelineAgent struct {
 	sttWriteMu         sync.Mutex
 	sttFinalMu         sync.Mutex
 	finalizingSTT      map[stt.RecognizeStream]*finalizingSTTTurn
-	batchTurnDone      chan struct{}
+	sttTurnDrainDone   chan struct{}
 	lastSTTFrame       *model.AudioFrame
 	sttTurnAudio       []sttTurnFrame
 	recovery           *sttRecoveryCoordinator
@@ -184,7 +184,7 @@ func (va *PipelineAgent) ClearInputTranscription() error {
 	va.mu.Lock()
 	oldStream, oldCancel := va.sttStream, va.sttStreamCancel
 	for _, turn := range va.finalizingSTT {
-		if turn.batch && turn.drainErr == nil {
+		if turn.mergeSegments && turn.drainErr == nil {
 			turn.drainErr = context.Canceled
 			if turn.cancel != nil {
 				turn.cancel()
