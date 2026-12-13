@@ -46,6 +46,9 @@ func (s *AgentServer) Close(ctx context.Context) error {
 		for _, timer := range s.pendingTimers {
 			timer.Stop()
 		}
+		if s.Options.MaxConcurrentJobs > 0 {
+			s.clearPendingCapacityLocked()
+		}
 		s.mu.Unlock()
 		for _, job := range jobs {
 			go s.finishJob(job)

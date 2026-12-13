@@ -4292,6 +4292,9 @@ func TestValidateRunPreconditionsNormalizesCloudLoadOptions(t *testing.T) {
 		APISecret:     "secret",
 		WorkerToken:   "worker-token",
 		LoadThreshold: 0.2,
+		LoadSnapshotFunc: func(int) WorkerLoadSnapshot {
+			return WorkerLoadSnapshot{Load: 0.3}
+		},
 		LoadFunc: func(*AgentServer) float64 {
 			return 0.9
 		},
