@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sync"
 	"time"
@@ -185,6 +186,7 @@ type streamAdapterWrapper struct {
 	closed      bool
 	doneClosed  bool
 	terminalErr error
+	drained     bool
 	inputEnded  bool
 	frameBuffer []*model.AudioFrame
 	vadStream   vad.VADStream
@@ -321,7 +323,11 @@ func (w *streamAdapterWrapper) run() {
 	for {
 		ev, err := vadStream.Next()
 		if err != nil {
-			if err != io.EOF && err != context.Canceled {
+			if err == io.EOF {
+				w.mu.Lock()
+				w.drained = w.ctx.Err() == nil
+				w.mu.Unlock()
+			} else if err != context.Canceled {
 				logger.Logger.Errorw("VAD stream error in StreamAdapter", err)
 			}
 			if err != io.EOF {
@@ -342,7 +348,8 @@ func (w *streamAdapterWrapper) run() {
 			w.mu.Unlock()
 
 		case vad.VADEventEndOfSpeech:
-			w.emitEvent(&SpeechEvent{Type: SpeechEventEndOfSpeech})
+			start, end := w.segmentTiming(ev)
+			w.emitEvent(&SpeechEvent{Type: SpeechEventEndOfSpeech, SpeechStartTime: start, SpeechEndTime: end})
 
 			w.mu.Lock()
 			var frames []*model.AudioFrame
@@ -363,18 +370,39 @@ func (w *streamAdapterWrapper) run() {
 				closed := w.closed
 				w.mu.Unlock()
 				if !closed {
+					alt := res.Alternatives[0]
+					if alt.SpeakerID == "" && len(frames) > 0 && frames[len(frames)-1] != nil {
+						alt.SpeakerID = frames[len(frames)-1].ParticipantID
+					}
 					w.emitEvent(&SpeechEvent{
 						Type:             SpeechEventFinalTranscript,
-						Alternatives:     []SpeechData{res.Alternatives[0]},
+						RequestID:        res.RequestID,
+						Alternatives:     []SpeechData{alt},
+						SpeechStartTime:  start,
+						SpeechEndTime:    end,
 						AudioSubmittedAt: submittedAt,
 					})
 				}
 			} else if err != nil {
 				logger.Logger.Warnw("StreamAdapter STT Recognize failed", err)
 				w.sendErr(err)
+				return
 			}
 		}
 	}
+}
+
+func (w *streamAdapterWrapper) segmentTiming(ev *vad.VADEvent) (*float64, *float64) {
+	// VAD timestamps are relative to the input PCM, even if recognition of a
+	// preceding segment delayed reading this event.
+	end := ev.Timestamp - ev.SilenceDuration
+	start := end - ev.SpeechDuration
+	if !(end > 0 && ev.SpeechDuration > 0) || math.IsInf(end, 0) || math.IsInf(start, 0) {
+		return nil, nil
+	}
+	origin := w.StartTime()
+	start, end = origin+max(0, start), origin+end
+	return &start, &end
 }
 
 func (w *streamAdapterWrapper) emitEvent(ev *SpeechEvent) {
@@ -583,9 +611,21 @@ func (w *streamAdapterWrapper) Next() (*SpeechEvent, error) {
 	case <-w.ctx.Done():
 		w.mu.Lock()
 		err := w.terminalErr
+		drained := w.drained
 		w.mu.Unlock()
 		if err != nil {
 			return nil, w.nextClosedErr(err)
+		}
+		// A graceful EndInput can finish run and cancel its context while
+		// finals are still buffered. Deliver them before returning EOF.
+		if drained {
+			select {
+			case ev, ok := <-w.eventCh:
+				if ok {
+					return ev, nil
+				}
+			default:
+			}
 		}
 		return nil, w.nextClosedErr(w.ctx.Err())
 	}

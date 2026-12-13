@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/llm"
+	"github.com/cavos-io/rtp-agent/core/stt"
 	"github.com/cavos-io/rtp-agent/library/telemetry"
 )
 
@@ -25,11 +26,22 @@ func (e functionToolEventLengthMismatchError) Error() string {
 }
 
 type UserInputTranscribedEvent struct {
-	Language   string
-	Transcript string
-	IsFinal    bool
-	SpeakerID  string
-	CreatedAt  time.Time
+	Language        string
+	Transcript      string
+	IsFinal         bool
+	SpeakerID       string
+	CreatedAt       time.Time
+	SpeechStartTime *float64
+	SpeechEndTime   *float64
+}
+
+func userInputFromSTT(ev *stt.SpeechEvent) UserInputTranscribedEvent {
+	alt := ev.Alternatives[0]
+	return UserInputTranscribedEvent{
+		Language: alt.Language, Transcript: alt.Text, SpeakerID: alt.SpeakerID,
+		IsFinal:         ev.Type == stt.SpeechEventFinalTranscript,
+		SpeechStartTime: ev.SpeechStartTime, SpeechEndTime: ev.SpeechEndTime,
+	}
 }
 
 func (e *UserInputTranscribedEvent) GetType() string { return "user_input_transcribed" }
@@ -38,14 +50,25 @@ func (e *UserInputTranscribedEvent) MarshalJSON() ([]byte, error) {
 	if e == nil {
 		return json.Marshal(nil)
 	}
-	return json.Marshal(map[string]any{
+	out := map[string]any{
 		"type":       e.GetType(),
 		"transcript": e.Transcript,
 		"is_final":   e.IsFinal,
 		"speaker_id": optionalStringValue(e.SpeakerID),
 		"language":   optionalStringValue(e.Language),
 		"created_at": timeToUnixSeconds(e.CreatedAt),
-	})
+	}
+	e.addSpeechTiming(out)
+	return json.Marshal(out)
+}
+
+func (e *UserInputTranscribedEvent) addSpeechTiming(out map[string]any) {
+	if e.SpeechStartTime != nil {
+		out["speech_start_time"] = *e.SpeechStartTime
+	}
+	if e.SpeechEndTime != nil {
+		out["speech_end_time"] = *e.SpeechEndTime
+	}
 }
 
 type AgentOutputTranscribedEvent struct {

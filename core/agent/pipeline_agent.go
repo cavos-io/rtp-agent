@@ -62,6 +62,7 @@ type PipelineAgent struct {
 	sttWriteMu         sync.Mutex
 	sttFinalMu         sync.Mutex
 	finalizingSTT      map[stt.RecognizeStream]*finalizingSTTTurn
+	batchTurnDone      chan struct{}
 	lastSTTFrame       *model.AudioFrame
 	sttTurnAudio       []sttTurnFrame
 	recovery           *sttRecoveryCoordinator
@@ -182,6 +183,14 @@ func (va *PipelineAgent) ClearInputTranscription() error {
 	}
 	va.mu.Lock()
 	oldStream, oldCancel := va.sttStream, va.sttStreamCancel
+	for _, turn := range va.finalizingSTT {
+		if turn.batch && turn.drainErr == nil {
+			turn.drainErr = context.Canceled
+			if turn.cancel != nil {
+				turn.cancel()
+			}
+		}
+	}
 	sttObj := va.stt
 	vadObj := va.vad
 	ctx := va.ctx
@@ -639,14 +648,17 @@ func (va *PipelineAgent) onVADStall() {
 func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 	for {
 		ev, err := stream.Next()
-		if va.handleFinalizingSTTEvent(stream, ev, err) {
-			if err != nil {
+		if err != nil {
+			// Detaching a turn and retiring its stream must agree on who owns EOF.
+			va.sttFinalMu.Lock()
+			if va.isFinalizingSTTStream(stream) {
+				va.sttFinalMu.Unlock()
+				va.handleFinalizingSTTEvent(stream, nil, err)
 				return
 			}
-			continue
-		}
-		if err != nil {
-			if va.retireSTTStream(stream) && !isSpeechStreamShutdownError(va.session, err) {
+			retired := va.retireSTTStream(stream)
+			va.sttFinalMu.Unlock()
+			if retired && !isSpeechStreamShutdownError(va.session, err) {
 				va.logSTTError("STT stream error", err, va.stt, "stt_stream")
 				label := "stt"
 				if va.stt != nil {
@@ -655,6 +667,18 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 				va.emitError(stt.NewSTTError(label, err, false), va.stt)
 			}
 			return
+		}
+		// Only aligned providers may turn relative transcript offsets into
+		// absolute speech anchors. Timestamp receipt before routing or buffering.
+		var timingStream stt.RecognizeStream
+		va.mu.Lock()
+		if va.stt != nil && va.stt.Capabilities().AlignedTranscript != "" {
+			timingStream = stream
+		}
+		va.mu.Unlock()
+		ev = stt.AlignSpeechEventTiming(ev, timingStream)
+		if va.handleFinalizingSTTEvent(stream, ev, nil) {
+			continue
 		}
 
 		isTranscript := ev.Type == stt.SpeechEventInterimTranscript || ev.Type == stt.SpeechEventFinalTranscript || ev.Type == stt.SpeechEventPreflightTranscript
@@ -668,16 +692,6 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 				activity.noteSTTRequestID(ev.RequestID)
 			}
 		}
-		// Only aligned providers may turn relative transcript offsets into
-		// absolute speech anchors. All providers retain their receipt timestamp.
-		var timingStream stt.RecognizeStream
-		va.mu.Lock()
-		if va.stt != nil && va.stt.Capabilities().AlignedTranscript != "" {
-			timingStream = stream
-		}
-		va.mu.Unlock()
-		ev = stt.AlignSpeechEventTiming(ev, timingStream)
-
 		if ev.Type == stt.SpeechEventRecognitionUsage {
 			va.emitSTTMetrics(ev)
 			continue
@@ -706,69 +720,22 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			continue
 		}
 		va.mu.Lock()
-		session := va.session
-		ctx := va.ctx
+		session, ctx := va.session, va.ctx
 		va.mu.Unlock()
 		va.applyAudioParticipantIDToSpeechEvent(ev)
-		activity := session.currentActivity()
-		if activity != nil {
-			if activity.handleFlushedSegment(stream, ev) {
-				continue
-			}
-			activity.noteSTTRequestID(ev.RequestID)
-			activity.recordSTTEvent(ev)
-			if ev.Type == stt.SpeechEventFinalTranscript && (len(ev.Alternatives) == 0 || ev.Alternatives[0].Text == "") {
-				activity.userTurnMu.Lock()
-				activity.emptyFinalSeq++
-				activity.userTurnMu.Unlock()
-				activity.notifyUserTurnUpdated()
-				continue
-			}
+		if activity := session.currentActivity(); activity != nil {
+			va.deliverSTTTranscript(ctx, stream, activity, ev)
+			continue
 		}
 		if len(ev.Alternatives) == 0 {
 			continue
 		}
 		alternative := ev.Alternatives[0]
-		if activity != nil {
-			if va.recovery != nil && !va.recovery.PrimaryEvidence(activity.speechEpoch()) {
-				session.EmitUserInputTranscribed(UserInputTranscribedEvent{
-					Language: alternative.Language, Transcript: alternative.Text,
-					IsFinal: ev.Type == stt.SpeechEventFinalTranscript, SpeakerID: alternative.SpeakerID,
-				})
-				continue
-			}
-			if ev.Type == stt.SpeechEventInterimTranscript || ev.Type == stt.SpeechEventPreflightTranscript {
-				activity.OnInterimTranscript(ev)
-				continue
-			}
-			va.sttFinalMu.Lock()
-			if va.handleFinalizingSTTEvent(stream, ev, nil) {
-				va.sttFinalMu.Unlock()
-				continue
-			}
-			activity.OnFinalTranscript(ev)
-			va.sttFinalMu.Unlock()
-			mode := activity.turnDetectionMode()
-			if mode != TurnDetectionModeManual && mode != TurnDetectionModeSTT && !activity.vadBasedTurnDetection() {
-				if ctx == nil {
-					ctx = context.Background()
-				}
-				if _, err := activity.CommitUserTurn(ctx, CommitUserTurnOptions{}); err != nil {
-					va.emitError(err, va)
-				}
-			}
-			continue
-		}
 		if session != nil {
 			if ev.Type == stt.SpeechEventFinalTranscript && alternative.Text == "" {
 				continue
 			}
-			session.EmitUserInputTranscribed(UserInputTranscribedEvent{
-				Language:   alternative.Language,
-				Transcript: alternative.Text,
-				IsFinal:    ev.Type == stt.SpeechEventFinalTranscript,
-				SpeakerID:  alternative.SpeakerID,
-			})
+			session.EmitUserInputTranscribed(userInputFromSTT(ev))
 		}
 
 		if ev.Type == stt.SpeechEventFinalTranscript {
@@ -792,6 +759,60 @@ func (va *PipelineAgent) sttLoop(stream stt.RecognizeStream) {
 			go va.generateReply()
 		}
 	}
+}
+
+func (va *PipelineAgent) deliverSTTTranscript(ctx context.Context, stream stt.RecognizeStream, activity *AgentActivity, ev *stt.SpeechEvent) {
+	isFinal := ev.Type == stt.SpeechEventFinalTranscript
+	if isFinal {
+		// Serialize routing and accumulation with detaching a turn for draining.
+		va.sttFinalMu.Lock()
+		if va.isFinalizingSTTStream(stream) {
+			va.sttFinalMu.Unlock()
+			va.handleFinalizingSTTEvent(stream, ev, nil)
+			return
+		}
+	}
+	commit := va.processSTTTranscript(stream, activity, ev)
+	if isFinal {
+		va.sttFinalMu.Unlock()
+	}
+	if commit {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, err := activity.CommitUserTurn(ctx, CommitUserTurnOptions{}); err != nil {
+			va.emitError(err, va)
+		}
+	}
+}
+
+func (va *PipelineAgent) processSTTTranscript(stream stt.RecognizeStream, activity *AgentActivity, ev *stt.SpeechEvent) bool {
+	isFinal := ev.Type == stt.SpeechEventFinalTranscript
+	if activity.handleFlushedSegment(stream, ev) {
+		return false
+	}
+	activity.noteSTTRequestID(ev.RequestID)
+	activity.recordSTTEvent(ev)
+	if len(ev.Alternatives) == 0 || (isFinal && ev.Alternatives[0].Text == "") {
+		if isFinal {
+			activity.userTurnMu.Lock()
+			activity.emptyFinalSeq++
+			activity.userTurnMu.Unlock()
+			activity.notifyUserTurnUpdated()
+		}
+		return false
+	}
+	if va.recovery != nil && !va.recovery.PrimaryEvidence(activity.speechEpoch()) {
+		activity.Session.EmitUserInputTranscribed(userInputFromSTT(ev))
+		return false
+	}
+	if !isFinal {
+		activity.OnInterimTranscript(ev)
+		return false
+	}
+	activity.OnFinalTranscript(ev)
+	mode := activity.turnDetectionMode()
+	return mode != TurnDetectionModeManual && mode != TurnDetectionModeSTT && !activity.vadBasedTurnDetection()
 }
 
 func (va *PipelineAgent) scheduleSTTRecovery(ev *vad.VADEvent, epoch uint64) {

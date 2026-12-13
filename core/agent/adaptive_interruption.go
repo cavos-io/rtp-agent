@@ -313,25 +313,30 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscript(ev *stt.SpeechEvent)
 		data := ev.Alternatives[0]
 		a.Session.EmitUserInputTranscribed(UserInputTranscribedEvent{
 			Language: data.Language, Transcript: data.Text, SpeakerID: data.SpeakerID,
-			IsFinal: ev.Type == stt.SpeechEventFinalTranscript || ev.Type == "",
+			IsFinal:         ev.Type == stt.SpeechEventFinalTranscript || ev.Type == "",
+			SpeechStartTime: ev.SpeechStartTime, SpeechEndTime: ev.SpeechEndTime,
 		})
 	}
 	return filtered, changed
 }
 
 func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.SpeechEvent) (*stt.SpeechEvent, bool) {
-	if len(a.adaptiveBackchannelSegments) == 0 {
+	return filterBackchannelSegments(ev, a.adaptiveBackchannelSegments, a.adaptiveBackchannelConfirmed.Load())
+}
+
+func filterBackchannelSegments(ev *stt.SpeechEvent, segments []adaptiveBackchannelSegment, confirmed bool) (*stt.SpeechEvent, bool) {
+	if len(segments) == 0 {
 		return ev, false
 	}
 	data := ev.Alternatives[0]
-	if ev.SpeechStartTime != nil && len(data.Words) > 0 {
+	if ev.SpeechStartTime != nil && len(data.Words) > 0 && ev.AudioSubmittedAt.IsZero() {
 		// Ingress supplies an absolute anchor; provider word offsets stay relative
 		// to the original STT stream, including across reconnects.
 		origin := *ev.SpeechStartTime - data.StartTime
 		words := make([]stt.TimedString, 0, len(data.Words))
 		for _, word := range data.Words {
 			midpoint := origin + (word.StartTime+word.EndTime)/2
-			if !slices.ContainsFunc(a.adaptiveBackchannelSegments, func(segment adaptiveBackchannelSegment) bool {
+			if !slices.ContainsFunc(segments, func(segment adaptiveBackchannelSegment) bool {
 				return segment.contains(midpoint)
 			}) {
 				words = append(words, word)
@@ -356,7 +361,7 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.Speech
 		filtered.SpeechStartTime, filtered.SpeechEndTime = &start, &end
 		return filtered, true
 	}
-	for _, segment := range a.adaptiveBackchannelSegments {
+	for _, segment := range segments {
 		switch {
 		case ev.SpeechStartTime != nil:
 			if segment.contains(*ev.SpeechStartTime) && (ev.SpeechEndTime == nil || segment.contains(*ev.SpeechEndTime)) {
@@ -373,9 +378,8 @@ func (a *AgentActivity) filterAdaptiveBackchannelTranscriptLocked(ev *stt.Speech
 		}
 	}
 	// Within the confirmed speech epoch, retain the fallback for untimed STT.
-	if ev.SpeechStartTime == nil && ev.SpeechEndTime == nil && a.adaptiveBackchannelConfirmed.Load() {
-		current := a.adaptiveBackchannelSegments[len(a.adaptiveBackchannelSegments)-1]
-		if ev.AudioSubmittedAt.IsZero() || !ev.AudioSubmittedAt.Before(current.start) {
+	if ev.SpeechStartTime == nil && ev.SpeechEndTime == nil && confirmed {
+		if ev.AudioSubmittedAt.IsZero() || !ev.AudioSubmittedAt.Before(segments[len(segments)-1].start) {
 			return nil, true
 		}
 	}
@@ -413,7 +417,8 @@ func (a *AgentActivity) resolveAdaptiveBackchannel(resolvedAt time.Time) {
 		data := ev.Alternatives[0]
 		a.Session.EmitUserInputTranscribed(UserInputTranscribedEvent{
 			Language: data.Language, Transcript: data.Text, SpeakerID: data.SpeakerID,
-			IsFinal: ev.Type == stt.SpeechEventFinalTranscript || ev.Type == "",
+			IsFinal:         ev.Type == stt.SpeechEventFinalTranscript || ev.Type == "",
+			SpeechStartTime: ev.SpeechStartTime, SpeechEndTime: ev.SpeechEndTime,
 		})
 	}
 }
