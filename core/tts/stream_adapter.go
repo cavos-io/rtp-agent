@@ -23,6 +23,7 @@ type StreamAdapter struct {
 	tts                 TTS
 	metricsUnsubscribes []func()
 	active              *streamAdapterWrapper
+	innerSubscribed     bool
 }
 
 func NewStreamAdapter(t TTS) *StreamAdapter {
@@ -51,6 +52,7 @@ func (a *StreamAdapter) Close() error {
 	a.mu.Lock()
 	unsubscribes := append([]func(){}, a.metricsUnsubscribes...)
 	a.metricsUnsubscribes = nil
+	a.innerSubscribed = false
 	a.mu.Unlock()
 
 	for _, unsubscribe := range unsubscribes {
@@ -59,27 +61,33 @@ func (a *StreamAdapter) Close() error {
 	return nil
 }
 
+// OnMetricsCollected also delivers the inner provider's metrics, re-keyed to
+// the stream that is synthesizing. The forwarded token counts are the running
+// total of that stream, not a delta, so a subscriber must keep the last value
+// per request id and must not add them up.
 func (a *StreamAdapter) OnMetricsCollected(handler TTSMetricsHandler) func() {
-	localUnsubscribe := a.MetricsEmitter.OnMetricsCollected(handler)
-	providerUnsubscribes := make([]func(), 0, 1)
-	if collector, ok := a.tts.(metricsCollectorTTS); ok {
-		providerUnsubscribes = append(providerUnsubscribes, collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
-			handler(a.attributeToWrapper(m))
-		}))
+	a.subscribeInner()
+	return a.MetricsEmitter.OnMetricsCollected(handler)
+}
+
+// subscribeInner subscribes to the inner provider once, however many
+// subscribers the adapter has, so a provider metric is attributed once.
+func (a *StreamAdapter) subscribeInner() {
+	collector, ok := a.tts.(metricsCollectorTTS)
+	if !ok {
+		return
 	}
 	a.mu.Lock()
-	a.metricsUnsubscribes = append(a.metricsUnsubscribes, providerUnsubscribes...)
-	a.mu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			localUnsubscribe()
-			for _, unsubscribe := range providerUnsubscribes {
-				unsubscribe()
-			}
-		})
+	defer a.mu.Unlock()
+	if a.innerSubscribed {
+		return
 	}
+	a.innerSubscribed = true
+	a.metricsUnsubscribes = append(a.metricsUnsubscribes, collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+		if forwarded := a.attributeToWrapper(m); forwarded != nil {
+			a.EmitMetricsCollected(forwarded)
+		}
+	}))
 }
 
 func (a *StreamAdapter) OnError(handler TTSErrorHandler) func() {
@@ -108,13 +116,27 @@ func (a *StreamAdapter) setActiveWrapper(w *streamAdapterWrapper) {
 	a.mu.Unlock()
 }
 
+// clearActiveWrapper clears the active wrapper only if it is still w, so a
+// wrapper that finishes late does not clear one that has since started.
+func (a *StreamAdapter) clearActiveWrapper(w *streamAdapterWrapper) {
+	a.mu.Lock()
+	if a.active == w {
+		a.active = nil
+	}
+	a.mu.Unlock()
+}
+
 // attributeToWrapper re-keys an inner provider metric to the request id of the
 // wrapper stream that is synthesizing. The wrapper rewrites the request id on
 // every audio frame, so the inner id never matches the inference's. Each
 // sentence is a separate provider request, so token counts are accumulated per
 // wrapper and every forwarded metric carries the running total of the stream.
 // Providers emit their metric before their stream ends, inside the window in
-// which the wrapper is active.
+// which the wrapper is active. A metric that arrives after the wrapper
+// finished, for example from a cancelled request, keeps the inner request id
+// and is dropped by the merge. When two wrappers synthesize at the same time, a
+// metric can be attributed to the other one; each wrapper's total is then off,
+// but the sum over all wrappers is the provider's total.
 func (a *StreamAdapter) attributeToWrapper(m *telemetry.TTSMetrics) *telemetry.TTSMetrics {
 	if m == nil {
 		return nil
@@ -294,7 +316,7 @@ func (w *streamAdapterWrapper) synthesize(text string, segmentID string) error {
 
 	synthesisStartedAt := time.Now()
 	w.adapter.setActiveWrapper(w)
-	defer w.adapter.setActiveWrapper(nil)
+	defer w.adapter.clearActiveWrapper(w)
 	stream, err := w.adapter.tts.Synthesize(w.ctx, synthText)
 	if err != nil {
 		return err
