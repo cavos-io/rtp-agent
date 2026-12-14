@@ -237,6 +237,7 @@ func (s *ttsChunkedStream) run(ctx context.Context, t *TTS, text string) {
 	if err != nil {
 		s.err = ttsError(ctx, err)
 	}
+	// A failed or cut-off response that already reported usage is still billed.
 	if s.usage != nil && (s.usage.PromptTokenCount > 0 || s.usage.CandidatesTokenCount > 0) {
 		t.EmitMetricsCollected(&telemetry.TTSMetrics{
 			RequestID:    s.requestID,
@@ -253,8 +254,8 @@ func (s *ttsChunkedStream) generate(ctx context.Context, t *TTS, text string, wi
 		if err != nil {
 			return sent, err
 		}
-		if response.UsageMetadata != nil {
-			s.usage = response.UsageMetadata
+		if usage := response.UsageMetadata; usage != nil && (s.usage == nil || usage.TotalTokenCount >= s.usage.TotalTokenCount) {
+			s.usage = usage
 		}
 		if len(response.Candidates) == 0 || response.Candidates[0].Content == nil {
 			continue
