@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	sttTurnFinalizationDeadline        = 450 * time.Millisecond
 	sttIncompleteTurnFinalizationDelay = 2500 * time.Millisecond
 	sttTurnDrainTimeout                = 4 * time.Second
 	sttTurnAudioWindow                 = 15 * time.Second
