@@ -3336,3 +3336,62 @@ func TestPerformTTSInferenceSumsProviderTokensAcrossSentences(t *testing.T) {
 		t.Fatal("metrics handler was not called")
 	}
 }
+
+func runTokenReplyThroughAdapter(t *testing.T, adapter tts.TTS) *telemetry.TTSMetrics {
+	t.Helper()
+	textCh := make(chan string, 1)
+	textCh <- "This is the first sentence of the reply. This is the second sentence of the reply."
+	close(textCh)
+	metricsCh := make(chan *telemetry.TTSMetrics, 1)
+	data, err := PerformTTSInference(context.Background(), adapter, textCh, withTTSMetricsHandler(func(metrics *telemetry.TTSMetrics) {
+		metricsCh <- metrics
+	}))
+	if err != nil {
+		t.Errorf("PerformTTSInference error = %v", err)
+		return nil
+	}
+	drainAudioFrames(data.AudioCh)
+	select {
+	case metrics := <-metricsCh:
+		return metrics
+	case <-time.After(2 * time.Second):
+		t.Error("metrics handler was not called")
+		return nil
+	}
+}
+
+func TestPerformTTSInferenceCountsTokensOncePerReplyOnPreWrappedAdapter(t *testing.T) {
+	adapter := tts.NewStreamAdapter(&tokenReportingTTS{})
+	for reply := 1; reply <= 2; reply++ {
+		metrics := runTokenReplyThroughAdapter(t, adapter)
+		if metrics == nil {
+			return
+		}
+		if metrics.InputTokens != 14 || metrics.OutputTokens != 500 || metrics.TotalTokens != 514 {
+			t.Fatalf("reply %d tokens = %d/%d/%d, want 14/500/514", reply, metrics.InputTokens, metrics.OutputTokens, metrics.TotalTokens)
+		}
+	}
+}
+
+func TestPerformTTSInferenceDoesNotInflateTokensWhenRepliesOverlap(t *testing.T) {
+	for run := 0; run < 20; run++ {
+		adapter := tts.NewStreamAdapter(&tokenReportingTTS{})
+		results := make(chan *telemetry.TTSMetrics, 2)
+		for i := 0; i < 2; i++ {
+			go func() { results <- runTokenReplyThroughAdapter(t, adapter) }()
+		}
+		var input, output, total int
+		for i := 0; i < 2; i++ {
+			metrics := <-results
+			if metrics == nil {
+				return
+			}
+			input += metrics.InputTokens
+			output += metrics.OutputTokens
+			total += metrics.TotalTokens
+		}
+		if input != 28 || output != 1000 || total != 1028 {
+			t.Fatalf("run %d: tokens over both replies = %d/%d/%d, want 28/1000/1028 (4 provider requests)", run, input, output, total)
+		}
+	}
+}
