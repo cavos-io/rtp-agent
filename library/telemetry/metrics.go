@@ -113,6 +113,7 @@ type TTSMetrics struct {
 	CharactersCount  int
 	InputTokens      int
 	OutputTokens     int
+	TotalTokens      int
 	Streamed         bool
 	SegmentID        string
 	SpeechID         string
@@ -139,6 +140,7 @@ func (m *TTSMetrics) MarshalJSON() ([]byte, error) {
 		"characters_count":  m.CharactersCount,
 		"input_tokens":      m.InputTokens,
 		"output_tokens":     m.OutputTokens,
+		"total_tokens":      m.TotalTokens,
 		"streamed":          m.Streamed,
 		"segment_id":        optionalString(m.SegmentID),
 		"speech_id":         optionalString(m.SpeechID),
@@ -438,6 +440,7 @@ type TTSModelUsage struct {
 	Model           string  `json:"model"`
 	InputTokens     int     `json:"input_tokens"`
 	OutputTokens    int     `json:"output_tokens"`
+	TotalTokens     int     `json:"total_tokens"`
 	CharactersCount int     `json:"characters_count"`
 	AudioDuration   float64 `json:"audio_duration"`
 }
@@ -570,6 +573,7 @@ func (c *ModelUsageCollector) Collect(metrics AgentMetrics) {
 		usage := c.ttsUsageFor(provider, model)
 		usage.InputTokens += m.InputTokens
 		usage.OutputTokens += m.OutputTokens
+		usage.TotalTokens += m.TotalTokens
 		usage.CharactersCount += m.CharactersCount
 		usage.AudioDuration += m.AudioDuration
 	case *STTMetrics:
