@@ -14,6 +14,7 @@ import (
 
 	"github.com/cavos-io/rtp-agent/core/inference"
 	"github.com/cavos-io/rtp-agent/core/tts"
+	"github.com/cavos-io/rtp-agent/library/telemetry"
 )
 
 type geminiTTSTestServer struct {
@@ -244,4 +245,49 @@ func TestGeminiTTSRejectsSynthesizeAfterClose(t *testing.T) {
 	if _, err := provider.Synthesize(context.Background(), "halo"); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("Synthesize after Close error = %v, want io.ErrClosedPipe", err)
 	}
+}
+
+func TestGeminiTTSEmitsTokenUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		audio := map[string]any{"content": map[string]any{"parts": []any{
+			map[string]any{"inlineData": map[string]any{"mimeType": "audio/L16;codec=pcm;rate=24000", "data": []byte{1, 2}}},
+		}}}
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", mustJSON(t, map[string]any{"candidates": []any{audio}}))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", mustJSON(t, map[string]any{
+			"candidates":    []any{audio},
+			"usageMetadata": map[string]any{"promptTokenCount": 7, "candidatesTokenCount": 250, "totalTokenCount": 260},
+		}))
+	}))
+	t.Cleanup(server.Close)
+	provider, err := NewTTS("test-key", WithTTSBaseURL(server.URL))
+	if err != nil {
+		t.Fatalf("NewTTS error = %v", err)
+	}
+	var mu sync.Mutex
+	var got []*telemetry.TTSMetrics
+	provider.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+		mu.Lock()
+		got = append(got, m)
+		mu.Unlock()
+	})
+
+	if _, err := readGeminiTTS(t, provider, "halo"); err != nil {
+		t.Fatalf("read error = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].InputTokens != 7 || got[0].OutputTokens != 250 || got[0].TotalTokens != 260 || got[0].RequestID == "" {
+		t.Fatalf("metrics = %+v, want one with 7 input, 250 output and 260 total tokens and a request id", got)
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
