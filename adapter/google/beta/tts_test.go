@@ -291,3 +291,40 @@ func mustJSON(t *testing.T, value any) []byte {
 	}
 	return data
 }
+
+func TestGeminiTTSKeepsFullUsageWhenLaterChunkIsPartial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		audio := map[string]any{"content": map[string]any{"parts": []any{
+			map[string]any{"inlineData": map[string]any{"mimeType": "audio/L16;codec=pcm;rate=24000", "data": []byte{1, 2}}},
+		}}}
+		for _, usage := range []map[string]any{
+			{"promptTokenCount": 7, "candidatesTokenCount": 250, "totalTokenCount": 260},
+			{"promptTokenCount": 7},
+		} {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", mustJSON(t, map[string]any{"candidates": []any{audio}, "usageMetadata": usage}))
+		}
+	}))
+	t.Cleanup(server.Close)
+	provider, err := NewTTS("test-key", WithTTSBaseURL(server.URL))
+	if err != nil {
+		t.Fatalf("NewTTS error = %v", err)
+	}
+	var mu sync.Mutex
+	var got []*telemetry.TTSMetrics
+	provider.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+		mu.Lock()
+		got = append(got, m)
+		mu.Unlock()
+	})
+
+	if _, err := readGeminiTTS(t, provider, "halo"); err != nil {
+		t.Fatalf("read error = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].InputTokens != 7 || got[0].OutputTokens != 250 || got[0].TotalTokens != 260 {
+		t.Fatalf("metrics = %+v, want the full 7/250/260 record kept", got)
+	}
+}
