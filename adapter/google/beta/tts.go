@@ -12,6 +12,7 @@ import (
 	"github.com/cavos-io/rtp-agent/core/tts"
 	"github.com/cavos-io/rtp-agent/library/logger"
 	cavosmath "github.com/cavos-io/rtp-agent/library/math"
+	"github.com/cavos-io/rtp-agent/library/telemetry"
 	"google.golang.org/genai"
 )
 
@@ -221,6 +222,7 @@ type ttsChunkedStream struct {
 	carry     []byte
 	finalSent bool
 	closeOnce sync.Once
+	usage     *genai.GenerateContentResponseUsageMetadata
 }
 
 func (s *ttsChunkedStream) run(ctx context.Context, t *TTS, text string) {
@@ -235,6 +237,14 @@ func (s *ttsChunkedStream) run(ctx context.Context, t *TTS, text string) {
 	if err != nil {
 		s.err = ttsError(ctx, err)
 	}
+	if s.usage != nil && (s.usage.PromptTokenCount > 0 || s.usage.CandidatesTokenCount > 0) {
+		t.EmitMetricsCollected(&telemetry.TTSMetrics{
+			RequestID:    s.requestID,
+			InputTokens:  int(s.usage.PromptTokenCount),
+			OutputTokens: int(s.usage.CandidatesTokenCount),
+			TotalTokens:  int(s.usage.TotalTokenCount),
+		})
+	}
 }
 
 func (s *ttsChunkedStream) generate(ctx context.Context, t *TTS, text string, withParameters bool) (bool, error) {
@@ -242,6 +252,9 @@ func (s *ttsChunkedStream) generate(ctx context.Context, t *TTS, text string, wi
 	for response, err := range t.client.Models.GenerateContentStream(ctx, t.model, t.contents(text), t.config(withParameters)) {
 		if err != nil {
 			return sent, err
+		}
+		if response.UsageMetadata != nil {
+			s.usage = response.UsageMetadata
 		}
 		if len(response.Candidates) == 0 || response.Candidates[0].Content == nil {
 			continue
