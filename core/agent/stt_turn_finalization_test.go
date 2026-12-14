@@ -132,7 +132,14 @@ func TestTurnFinalizationKeepsIncompleteSpeechAndRoutesLateFinal(t *testing.T) {
 					return
 				}
 				if tc.complete {
-					time.Sleep(250 * time.Millisecond)
+					time.Sleep(449 * time.Millisecond)
+					synctest.Wait()
+					select {
+					case <-old.ended:
+						t.Fatal("complete turn half-closed before 450 ms from the VAD end")
+					default:
+					}
+					time.Sleep(time.Millisecond)
 				} else {
 					time.Sleep(2249 * time.Millisecond)
 					synctest.Wait()

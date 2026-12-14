@@ -4334,6 +4334,7 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		}()
 
 		if finalizer != nil {
+			armedAt := time.Now()
 			prediction, ok := a.streamingTurnPrediction(ctx)
 			if !ok {
 				return
@@ -4345,7 +4346,8 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 			a.userTurnMu.Lock()
 			stopped := a.userSpeechStoppedAt
 			a.userTurnMu.Unlock()
-			if stopped.IsZero() || !waitEndpointing(ctx, delay-time.Since(stopped).Seconds()) {
+			wait := max(delay-time.Since(stopped).Seconds(), sttTurnFinalizationDeadline.Seconds()-time.Since(armedAt).Seconds())
+			if stopped.IsZero() || !waitEndpointing(ctx, wait) {
 				return
 			}
 			finalizer.finalizeSTTTurn(ctx, a, turnSeq, nil, nil)
