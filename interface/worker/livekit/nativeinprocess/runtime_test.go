@@ -52,6 +52,183 @@ func TestDeliveryCancellation(t *testing.T) {
 	}
 }
 
+func TestUnboundedPCMDeliveryIsolatesStalledSession(t *testing.T) {
+	const burst = 128
+	events := make(chan callbackEvent, burst+1)
+	requests := make(chan *pb.FfiRequest, 8)
+	handle := func(id uint64) *pb.FfiOwnedHandle { return &pb.FfiOwnedHandle{Id: proto.Uint64(id)} }
+	var outputHandle uint64 = 100
+	rt := startRuntime(nativeBackend{
+		events: events,
+		request: func(req *pb.FfiRequest) (*pb.FfiResponse, error) {
+			switch {
+			case req.GetReadyForRoomEvent() != nil:
+			case req.GetNewAudioSource() != nil:
+				outputHandle++
+				return &pb.FfiResponse{Message: &pb.FfiResponse_NewAudioSource{NewAudioSource: &pb.NewAudioSourceResponse{Source: &pb.OwnedAudioSource{Handle: handle(outputHandle)}}}}, nil
+			case req.GetCreateAudioTrack() != nil:
+				outputHandle++
+				return &pb.FfiResponse{Message: &pb.FfiResponse_CreateAudioTrack{CreateAudioTrack: &pb.CreateAudioTrackResponse{Track: &pb.OwnedTrack{Handle: handle(outputHandle)}}}}, nil
+			case req.GetNewAudioStream() != nil:
+				stream := &pb.OwnedAudioStream{Handle: handle(req.GetNewAudioStream().GetTrackHandle() + 1)}
+				return &pb.FfiResponse{Message: &pb.FfiResponse_NewAudioStream{NewAudioStream: &pb.NewAudioStreamResponse{Stream: stream}}}, nil
+			default:
+				requests <- req
+			}
+			return &pb.FfiResponse{}, nil
+		},
+		drop: func(uint64) error { return nil }, dispose: func() {}, overflow: func() bool { return false },
+		pcm: func(info *pb.AudioFrameBufferInfo) ([]int16, error) { return []int16{int16(info.GetDataPtr())}, nil },
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			// Terminate the fake transport even if the test failed before acknowledging a request.
+			select {
+			case events <- callbackEvent{data: []byte{0xff}}:
+			case <-rt.done:
+			case <-ctx.Done():
+			}
+			_ = rt.Close(ctx)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	nextRequest := func() *pb.FfiRequest {
+		t.Helper()
+		select {
+		case req := <-requests:
+			return req
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for FFI request")
+			return nil
+		}
+	}
+	connect := func(sessionCtx context.Context, room uint64) *Session {
+		t.Helper()
+		s, err := rt.ConnectSelected(sessionCtx, "ws://local", "token", "caller", "mic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := nextRequest().GetConnect()
+		if req == nil {
+			t.Fatal("expected connect request")
+		}
+		result := &pb.ConnectCallback_Result{Room: &pb.OwnedRoom{Handle: handle(room)}, LocalParticipant: &pb.OwnedParticipant{Handle: handle(room + 1)}}
+		sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_Connect{Connect: &pb.ConnectCallback{AsyncId: req.RequestAsyncId, Message: &pb.ConnectCallback_Result_{Result: result}}}})
+		publish := nextRequest().GetPublishTrack()
+		if publish == nil {
+			t.Fatal("expected publish request")
+		}
+		sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_PublishTrack{PublishTrack: &pb.PublishTrackCallback{AsyncId: publish.RequestAsyncId}}})
+		track := &pb.OwnedTrack{Handle: handle(room + 2), Info: &pb.TrackInfo{Sid: proto.String("mic")}}
+		subscribed := &pb.TrackSubscribed{ParticipantIdentity: proto.String("caller"), Track: track}
+		roomEvent := &pb.RoomEvent{RoomHandle: proto.Uint64(room), Message: &pb.RoomEvent_TrackSubscribed{TrackSubscribed: subscribed}}
+		sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_RoomEvent{RoomEvent: roomEvent}})
+		if err := s.WaitSubscribed(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	timestamp := func(sample uint64) int64 { return int64(sample)*20_000_000 + 7 }
+	sendPCM := func(room, sample uint64) {
+		t.Helper()
+		frame := &pb.OwnedAudioFrameBuffer{Info: &pb.AudioFrameBufferInfo{DataPtr: proto.Uint64(sample)}}
+		stream := &pb.AudioStreamEvent{StreamHandle: proto.Uint64(room + 3), Message: &pb.AudioStreamEvent_FrameReceived{FrameReceived: &pb.AudioFrameReceived{Frame: frame}}}
+		event := &pb.FfiEvent{Message: &pb.FfiEvent_AudioStreamEvent{AudioStreamEvent: stream}}
+		fillRequired(event.ProtoReflect())
+		data, err := proto.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case events <- callbackEvent{data: data, at: timestamp(sample)}:
+		case <-ctx.Done():
+			t.Fatal("timed out sending PCM event")
+		}
+	}
+	expectPCM := func(s *Session, sample uint64) {
+		t.Helper()
+		select {
+		case f, ok := <-s.Frames():
+			if !ok || f.At != timestamp(sample) || len(f.PCM) != 1 || f.PCM[0] != int16(sample) {
+				t.Fatalf("sample %d: got %+v, open=%t", sample, f, ok)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out reading sample %d", sample)
+		}
+	}
+
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	secondCtx, cancelSecond := context.WithCancel(ctx)
+	defer cancelSecond()
+	first, second := connect(firstCtx, 10), connect(secondCtx, 20)
+	for sample := uint64(1); sample <= burst; sample++ {
+		sendPCM(10, sample)
+	}
+	sendPCM(20, 1000)
+	expectPCM(second, 1000)
+	select {
+	case req := <-requests:
+		t.Fatalf("unexpected FFI request while the PCM reader was paused: %T", req.Message)
+	default:
+	}
+	for sample := uint64(1); sample <= burst; sample++ {
+		expectPCM(first, sample)
+	}
+
+	for sample := uint64(burst + 1); sample <= 2*burst; sample++ {
+		sendPCM(10, sample)
+	}
+	sendPCM(20, 1001)
+	expectPCM(second, 1001)
+	ackDisconnect := func(room uint64, req *pb.DisconnectRequest) {
+		t.Helper()
+		if req.GetRoomHandle() != room {
+			t.Fatalf("expected disconnect for room %d, got %v", room, req)
+		}
+		sendFake(t, events, &pb.FfiEvent{Message: &pb.FfiEvent_Disconnect{Disconnect: &pb.DisconnectCallback{AsyncId: req.RequestAsyncId}}})
+	}
+	cancelFirst()
+	disconnect := nextRequest().GetDisconnect()
+	select {
+	case <-first.pcmQueue.done:
+		if first.pcmQueue.pending != nil {
+			t.Fatal("PCM backlog retained after queue stopped")
+		}
+	case <-ctx.Done():
+		t.Fatal("PCM queue did not stop without a reader")
+	}
+	select {
+	case <-first.Frames():
+		t.Fatal("PCM channel became readable before disconnect acknowledgement")
+	case <-first.Done():
+		t.Fatal("session closed before disconnect acknowledgement")
+	default:
+	}
+	ackDisconnect(10, disconnect)
+	if err := first.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-first.Frames():
+		if ok {
+			t.Fatal("PCM remained after shutdown")
+		}
+	default:
+		t.Fatal("PCM channel remained open after shutdown")
+	}
+	sendPCM(20, 1002)
+	expectPCM(second, 1002)
+	cancelSecond()
+	ackDisconnect(20, nextRequest().GetDisconnect())
+	if err := rt.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fakeBackend exercises ownership/cancellation deterministically; live native
 // behavior is checked separately by TestNativeWrapperLocal.
 func TestCancelLateConnectRetainsOwnership(t *testing.T) {

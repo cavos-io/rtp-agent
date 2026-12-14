@@ -56,6 +56,7 @@ type Session struct {
 	ctx                                   context.Context
 	cancel                                context.CancelFunc
 	frames                                chan Frame
+	pcmQueue                              *pcmQueue
 	stateErrors                           chan error
 	dtmf                                  chan DTMF
 	ready, done                           chan struct{}
@@ -93,8 +94,15 @@ type Session struct {
 
 func newSession(ctx context.Context, capacity int) *Session {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan ParticipantDeparture, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphonePreConnect: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
+	s := &Session{preConnectAudio: make(chan PreConnectAudio, 1), participants: make(map[string]bool), departures: make(chan ParticipantDeparture, 32), recordings: make(chan RecordingFrame, 100), recordingTracks: make(map[string]recordingTrack), recordingParticipants: make(map[string]*pb.ParticipantInfo), recordingPublications: make(map[string]recordingPublication), chats: make(chan Chat, 8), chatReaders: make(map[uint64]*chatReader), microphonePreConnect: make(map[string]bool), outputSubscribed: make(chan struct{}), ctx: ctx, cancel: cancel, dtmf: make(chan DTMF, 32), stateErrors: make(chan error, 1), frames: make(chan Frame, capacity), ready: make(chan struct{}), subscribed: make(chan struct{}), done: make(chan struct{})}
+	if capacity == 0 {
+		s.pcmQueue = &pcmQueue{wake: make(chan struct{}, 1), done: make(chan struct{})}
+		go s.pcmQueue.drain(ctx, s.frames)
+	}
+	return s
 }
+
+// Frames delivers input PCM in arrival order until the session closes.
 func (s *Session) Frames() <-chan Frame  { return s.frames }
 func (s *Session) Done() <-chan struct{} { return s.done }
 func (s *Session) Err() error            { s.mu.Lock(); defer s.mu.Unlock(); return s.err }
@@ -106,6 +114,9 @@ func (s *Session) setError(e error) {
 	}
 }
 func (s *Session) deliver(f Frame) error {
+	if s.pcmQueue != nil {
+		return s.pcmQueue.enqueue(s.ctx, f)
+	}
 	if e := s.ctx.Err(); e != nil {
 		return e
 	}
@@ -138,6 +149,9 @@ func (s *Session) finish(e error) {
 	close(s.preConnectAudio)
 	close(s.chats)
 	close(s.dtmf)
+	if s.pcmQueue != nil {
+		<-s.pcmQueue.done
+	}
 	close(s.frames)
 	close(s.done)
 }
@@ -282,8 +296,8 @@ func (r *Runtime) submit(ctx context.Context, c command) error {
 }
 
 // Connect starts asynchronous room setup. ctx governs the session lifetime.
-// Delivery is bounded to 25 native 20ms frames (500ms), with no silent drops:
-// saturation fails/disconnects only this session, never pads or retimes PCM.
+// Input PCM uses an unbounded FIFO. Sustained overload can increase memory use
+// and audio latency.
 func (r *Runtime) Connect(ctx context.Context, url, token string) (*Session, error) {
 	return r.ConnectSelected(ctx, url, token, "", "")
 }
@@ -296,7 +310,7 @@ func (r *Runtime) connectSelected(ctx context.Context, url, token, participant, 
 	if url == "" || token == "" {
 		return nil, errors.New("URL and token required")
 	}
-	s := newSession(ctx, 25)
+	s := newSession(ctx, 0)
 	s.rt = r
 	s.microphone = microphone
 	s.chatEnabled = chat
