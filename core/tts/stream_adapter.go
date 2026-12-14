@@ -22,6 +22,7 @@ type StreamAdapter struct {
 	mu                  sync.Mutex
 	tts                 TTS
 	metricsUnsubscribes []func()
+	active              *streamAdapterWrapper
 }
 
 func NewStreamAdapter(t TTS) *StreamAdapter {
@@ -62,7 +63,9 @@ func (a *StreamAdapter) OnMetricsCollected(handler TTSMetricsHandler) func() {
 	localUnsubscribe := a.MetricsEmitter.OnMetricsCollected(handler)
 	providerUnsubscribes := make([]func(), 0, 1)
 	if collector, ok := a.tts.(metricsCollectorTTS); ok {
-		providerUnsubscribes = append(providerUnsubscribes, collector.OnMetricsCollected(handler))
+		providerUnsubscribes = append(providerUnsubscribes, collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+			handler(a.attributeToWrapper(m))
+		}))
 	}
 	a.mu.Lock()
 	a.metricsUnsubscribes = append(a.metricsUnsubscribes, providerUnsubscribes...)
@@ -99,6 +102,40 @@ func (a *StreamAdapter) Synthesize(ctx context.Context, text string) (ChunkedStr
 	return a.tts.Synthesize(ctx, text)
 }
 
+func (a *StreamAdapter) setActiveWrapper(w *streamAdapterWrapper) {
+	a.mu.Lock()
+	a.active = w
+	a.mu.Unlock()
+}
+
+// attributeToWrapper re-keys an inner provider metric to the request id of the
+// wrapper stream that is synthesizing. The wrapper rewrites the request id on
+// every audio frame, so the inner id never matches the inference's. Each
+// sentence is a separate provider request, so token counts are accumulated per
+// wrapper and every forwarded metric carries the running total of the stream.
+// Providers emit their metric before their stream ends, inside the window in
+// which the wrapper is active.
+func (a *StreamAdapter) attributeToWrapper(m *telemetry.TTSMetrics) *telemetry.TTSMetrics {
+	if m == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.active
+	if w == nil {
+		return m
+	}
+	w.inputTokens += m.InputTokens
+	w.outputTokens += m.OutputTokens
+	w.totalTokens += m.TotalTokens
+	forwarded := *m
+	forwarded.RequestID = w.requestID
+	forwarded.InputTokens = w.inputTokens
+	forwarded.OutputTokens = w.outputTokens
+	forwarded.TotalTokens = w.totalTokens
+	return &forwarded
+}
+
 func (a *StreamAdapter) innerSelfReports() bool {
 	_, ok := a.tts.(metricsCollectorTTS)
 	return ok
@@ -122,6 +159,8 @@ type streamAdapterWrapper struct {
 	started   bool
 	done      bool
 	exception error
+
+	inputTokens, outputTokens, totalTokens int // guarded by adapter.mu
 
 	segmentPending *SynthesizedAudio
 	metrics        map[string]*streamAdapterSegmentMetrics
@@ -254,6 +293,8 @@ func (w *streamAdapterWrapper) synthesize(text string, segmentID string) error {
 	w.markSegmentStart(segmentID)
 
 	synthesisStartedAt := time.Now()
+	w.adapter.setActiveWrapper(w)
+	defer w.adapter.setActiveWrapper(nil)
 	stream, err := w.adapter.tts.Synthesize(w.ctx, synthText)
 	if err != nil {
 		return err

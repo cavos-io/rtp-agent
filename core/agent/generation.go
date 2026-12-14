@@ -689,18 +689,26 @@ func newTTSInferenceMetrics(provider tts.TTS, streamed bool, handler func(*telem
 		runSpan:     runSpan,
 		recordInput: recordInput,
 	}
-	if collector, ok := provider.(ttsMetricsCollector); ok {
-		metrics.unsubscribe = collector.OnMetricsCollected(func(providerMetrics *telemetry.TTSMetrics) {
+	metrics.subscribe(provider)
+	return metrics
+}
+
+func (m *ttsInferenceMetrics) subscribe(source tts.TTS) {
+	if m.unsubscribe != nil {
+		m.unsubscribe()
+		m.unsubscribe = nil
+	}
+	if collector, ok := source.(ttsMetricsCollector); ok {
+		m.unsubscribe = collector.OnMetricsCollected(func(providerMetrics *telemetry.TTSMetrics) {
 			if providerMetrics == nil {
 				return
 			}
-			metrics.mu.Lock()
+			m.mu.Lock()
 			copy := *providerMetrics
-			metrics.providerData = append(metrics.providerData, &copy)
-			metrics.mu.Unlock()
+			m.providerData = append(m.providerData, &copy)
+			m.mu.Unlock()
 		})
 	}
-	return metrics
 }
 
 func (m *ttsInferenceMetrics) startAt(startedAt time.Time) {
@@ -959,6 +967,7 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 
 	if !t.Capabilities().Streaming && !options.PreserveTimedTranscript {
 		t = tts.NewStreamAdapter(t)
+		metrics.subscribe(t)
 	}
 
 	if !t.Capabilities().Streaming {
