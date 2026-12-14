@@ -224,7 +224,9 @@ func sessionReportOptionsToDict(opts AgentSessionOptions) map[string]any {
 func sessionReportEventToDict(ev any) map[string]any {
 	switch e := ev.(type) {
 	case *UserInputTranscribedEvent:
-		return map[string]any{"type": e.GetType(), "transcript": e.Transcript, "is_final": e.IsFinal, "speaker_id": e.SpeakerID, "language": e.Language, "created_at": timeToUnixSeconds(e.CreatedAt)}
+		out := map[string]any{"type": e.GetType(), "transcript": e.Transcript, "is_final": e.IsFinal, "speaker_id": e.SpeakerID, "language": e.Language, "created_at": timeToUnixSeconds(e.CreatedAt)}
+		e.addSpeechTiming(out)
+		return out
 	case *AgentOutputTranscribedEvent:
 		return map[string]any{"type": e.GetType(), "transcript": e.Transcript, "is_final": e.IsFinal, "language": e.Language, "created_at": timeToUnixSeconds(e.CreatedAt)}
 	case *UserStateChangedEvent:
