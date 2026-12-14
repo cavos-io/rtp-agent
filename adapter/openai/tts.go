@@ -501,6 +501,7 @@ type openaiTTSChunkedStream struct {
 	metricsEmitted  bool
 	sseInputTokens  int
 	sseOutputTokens int
+	sseTotalTokens  int
 }
 
 func (s *openaiTTSChunkedStream) Next() (*tts.SynthesizedAudio, error) {
@@ -1240,6 +1241,7 @@ func (s *openaiTTSChunkedStream) recordSSEUsage(event map[string]any) error {
 	}
 	s.sseInputTokens = inputTokens
 	s.sseOutputTokens = outputTokens
+	s.sseTotalTokens = openAIInt(usage["total_tokens"])
 	return nil
 }
 
@@ -1255,6 +1257,7 @@ func (s *openaiTTSChunkedStream) emitTTSMetrics() {
 		RequestID:    s.requestID,
 		InputTokens:  s.sseInputTokens,
 		OutputTokens: s.sseOutputTokens,
+		TotalTokens:  s.sseTotalTokens,
 	})
 }
 
