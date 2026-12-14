@@ -6,44 +6,51 @@ import (
 	"time"
 )
 
-func TestAdaptiveVADOwnershipLogsFirstTrigger(t *testing.T) {
-	for _, source := range []string{"start_cooldown", "final_transcript"} {
-		t.Run(source, func(t *testing.T) {
-			a := newAdaptiveTranscriptActivity(t)
-			log := &recordingLogger{}
-			if err := a.Session.SetLogger(log); err != nil {
-				t.Fatal(err)
-			}
-			base := time.Now()
-			a.onAgentSpeechStarted(base)
-			if source == "start_cooldown" {
-				a.startAdaptiveOverlap(base.Add(100*time.Millisecond), nil)
-				a.startAdaptiveOverlap(base.Add(200*time.Millisecond), nil)
-			} else {
-				a.OnFinalTranscript(&stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, Alternatives: []stt.SpeechData{{Text: "Oke.", Confidence: 1}}})
-			}
-			fields := log.infoFields["bargein.vad_owned"]
-			if source == "start_cooldown" && fields["offset_from_agent_start_ms"] != float64(100) {
-				t.Fatalf("onset offset = %v, want 100ms", fields["offset_from_agent_start_ms"])
-			}
-			if fields["trigger"] != source {
-				t.Fatalf("trigger = %v, want %s", fields["trigger"], source)
-			}
-			n := 0
-			for _, msg := range log.infoMessages {
-				if msg == "bargein.vad_owned" {
-					n++
-				}
-			}
-			if n != 1 {
-				t.Fatalf("ownership logged %d times", n)
-			}
-			if !a.adaptiveVADOwned.Load() {
-				t.Fatal("diagnostics changed ownership")
-			}
-			a.cancelPendingEOUDetection()
-		})
+func TestAdaptiveVADOwnershipLogsStartCooldownOnce(t *testing.T) {
+	a := newAdaptiveTranscriptActivity(t)
+	log := &recordingLogger{}
+	if err := a.Session.SetLogger(log); err != nil {
+		t.Fatal(err)
 	}
+	base := time.Now()
+	a.onAgentSpeechStarted(base)
+	a.startAdaptiveOverlap(base.Add(100*time.Millisecond), nil)
+	a.startAdaptiveOverlap(base.Add(200*time.Millisecond), nil)
+	fields := log.infoFields["bargein.vad_owned"]
+	if fields["offset_from_agent_start_ms"] != float64(100) || fields["trigger"] != "start_cooldown" {
+		t.Fatalf("ownership fields = %#v, want first start-cooldown onset at 100ms", fields)
+	}
+	n := 0
+	for _, msg := range log.infoMessages {
+		if msg == "bargein.vad_owned" {
+			n++
+		}
+	}
+	if n != 1 || !a.adaptiveVADOwned.Load() {
+		t.Fatalf("ownership logs/state = %d/%v, want 1/true", n, a.adaptiveVADOwned.Load())
+	}
+}
+
+func TestAdaptiveFinalTranscriptDoesNotClaimVADOwnership(t *testing.T) {
+	a := newAdaptiveTranscriptActivity(t)
+	log := &recordingLogger{}
+	if err := a.Session.SetLogger(log); err != nil {
+		t.Fatal(err)
+	}
+	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
+	a.OnFinalTranscript(&stt.SpeechEvent{
+		Type:         stt.SpeechEventFinalTranscript,
+		Alternatives: []stt.SpeechData{{Text: "Oke.", Confidence: 1}},
+	})
+	if a.adaptiveVADOwned.Load() {
+		t.Fatal("final transcript claimed VAD ownership without an acoustic onset")
+	}
+	for _, msg := range log.infoMessages {
+		if msg == "bargein.vad_owned" {
+			t.Fatal("final transcript emitted VAD ownership diagnostics")
+		}
+	}
+	a.cancelPendingEOUDetection()
 }
 
 func TestInterruptionPauseLogsTrigger(t *testing.T) {

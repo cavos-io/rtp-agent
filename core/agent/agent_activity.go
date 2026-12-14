@@ -230,6 +230,7 @@ type AgentActivity struct {
 	adaptiveActiveVADStartedAt   time.Time
 	adaptiveBackchannelSegments  []adaptiveBackchannelSegment
 	adaptiveVADOwned             atomic.Bool
+	adaptiveVADOwnedSpeechSeq    atomic.Uint64
 
 	falseInterruptionMu       sync.Mutex
 	pausedSpeech              *pausedSpeechInfo
@@ -2350,9 +2351,6 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 	if transcript == "" {
 		return
 	}
-	if !replay && a.adaptiveInterruptionActive() && a.Session.AgentStateValue() == AgentStateSpeaking {
-		a.noteAdaptiveVADOwnership("final_transcript", time.Now())
-	}
 	if a.shouldDropFinalTranscriptBeforeAgentSpeechEnd(ev) {
 		a.Session.Logger().Debugw("dropping stale final transcript before agent speech end", "transcript", transcript)
 		return
@@ -2468,7 +2466,9 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 
 	turnDetection := a.turnDetectionMode()
 	if turnDetection != TurnDetectionModeManual && turnDetection != TurnDetectionModeRealtimeLLM {
-		if !a.shortInterruptionTranscript(transcript) {
+		transcriptOwnsInterruption := !a.adaptiveInterruptionActive() ||
+			a.Session.AgentStateValue() != AgentStateSpeaking || a.adaptiveVADOwned.Load()
+		if transcriptOwnsInterruption && !a.shortInterruptionTranscript(transcript) {
 			a.interruptByAudioActivity("final transcript", "transcript", transcript)
 			if !a.isUserSpeaking() {
 				a.startFalseInterruptionTimer()
@@ -2513,6 +2513,7 @@ func (a *AgentActivity) onAgentSpeechStarted(startedAt time.Time) {
 	a.holdSTTWhileAgentSpeaking = false
 	a.adaptiveAgentSpeechStartedAt = startedAt
 	a.adaptiveVADOwned.Store(false)
+	a.adaptiveVADOwnedSpeechSeq.Store(0)
 	a.userTurnMu.Unlock()
 	if !a.adaptiveInterruptionActive() {
 		return

@@ -205,8 +205,8 @@ func (va *PipelineAgent) fallbackAdaptiveInterruption(err error) {
 	va.emitError(err, va)
 }
 
-// startAdaptiveOverlap mirrors the reference's audio-activity ownership for an
-// entire audible agent interval when an overlap begins inside the start cooldown.
+// startAdaptiveOverlap keeps an overlap that begins inside the start cooldown on
+// the VAD path. A later speech onset outside the cooldown can use the detector.
 func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time, onset *vad.SpeechOnset) bool {
 	if !a.adaptiveInterruptionActive() || !a.InterruptionEnabled() || a.Session.AgentStateValue() != AgentStateSpeaking {
 		return false
@@ -216,11 +216,15 @@ func (a *AgentActivity) startAdaptiveOverlap(startedAt time.Time, onset *vad.Spe
 	a.userTurnMu.Unlock()
 	boundary := time.Duration(a.Session.Options.BackchannelBoundaryStart * float64(time.Second))
 	inBoundary := boundary > 0 && !agentStart.IsZero() && !startedAt.After(agentStart.Add(boundary))
-	if a.adaptiveVADOwned.Load() || inBoundary || a.backchannelBoundaryActive(time.Now()) {
+	speechSeq := a.speechEpoch()
+	ownedSpeech := a.adaptiveVADOwned.Load() && a.adaptiveVADOwnedSpeechSeq.Load() == speechSeq
+	if ownedSpeech || inBoundary || a.backchannelBoundaryActive(time.Now()) {
 		a.noteAdaptiveVADOwnership("start_cooldown", startedAt)
 		a.releaseAdaptiveTranscripts(time.Time{}, time.Time{})
 		return false
 	}
+	a.adaptiveVADOwned.Store(false)
+	a.adaptiveVADOwnedSpeechSeq.Store(0)
 	a.userTurnMu.Lock()
 	a.holdSTTWhileAgentSpeaking = true
 	a.userTurnMu.Unlock()
@@ -423,12 +427,14 @@ func (a *AgentActivity) resolveAdaptiveBackchannel(resolvedAt time.Time) {
 	}
 }
 
-// Record only the ownership transition; ownership still lasts for the same
-// audible agent interval as before.
+// Record only the ownership transition for the current VAD-routed speech epoch.
 func (a *AgentActivity) noteAdaptiveVADOwnership(trigger string, at time.Time) {
-	if a.adaptiveVADOwned.Swap(true) {
+	speechSeq := a.speechEpoch()
+	if a.adaptiveVADOwned.Load() && a.adaptiveVADOwnedSpeechSeq.Load() == speechSeq {
 		return
 	}
+	a.adaptiveVADOwnedSpeechSeq.Store(speechSeq)
+	a.adaptiveVADOwned.Store(true)
 	a.userTurnMu.Lock()
 	agentStart := a.adaptiveAgentSpeechStartedAt
 	a.userTurnMu.Unlock()
