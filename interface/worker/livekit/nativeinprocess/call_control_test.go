@@ -31,8 +31,8 @@ func TestParticipantSnapshotAndDepartureIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := a.departParticipant(ParticipantDeparture{Identity: "overflow"}); !errors.Is(err, ErrBackpressure) {
-		t.Fatal(err)
+	if err := a.departParticipant(ParticipantDeparture{Identity: "overflow"}); err == nil || err.Error() != "native participant departure queue full" {
+		t.Fatalf("unexpected departure overflow error: %v", err)
 	}
 }
 

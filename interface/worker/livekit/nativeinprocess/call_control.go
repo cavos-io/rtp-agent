@@ -57,7 +57,7 @@ func (s *Session) departParticipant(departure ParticipantDeparture) error {
 	case s.departures <- departure:
 		return nil
 	default:
-		return ErrBackpressure
+		return errors.New("native participant departure queue full")
 	}
 }
 
