@@ -10,7 +10,7 @@ import (
 
 const (
 	PluginTitle   = "rtp-agent.plugins.pipecat"
-	PluginVersion = "v0.10.1"
+	PluginVersion = "v0.10.2"
 	PluginPackage = "rtp-agent.plugins.pipecat"
 
 	smartTurnCPUModelFileName = "smart-turn-v3.2-cpu.onnx"
