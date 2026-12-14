@@ -95,9 +95,12 @@ func timedGateEvent(id string, received float64, end *float64) *stt.SpeechEvent 
 	return &stt.SpeechEvent{Type: stt.SpeechEventFinalTranscript, RequestID: id, ReceivedAt: unixSecondsToTime(received), SpeechEndTime: end, Alternatives: []stt.SpeechData{{Text: id, Confidence: 1}}}
 }
 
-func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
+func TestAdaptiveOverlapRearmsAfterCooldownVADSpeech(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
 	base := time.Now().Add(-10 * time.Second)
+	a.falseInterruptionMu.Lock()
+	a.userTurnSeq = 1
+	a.falseInterruptionMu.Unlock()
 	a.onAgentSpeechStarted(base)
 	if !a.startAdaptiveOverlap(base.Add(2*time.Second), nil) || !a.holdSTTWhileAgentSpeaking {
 		t.Fatal("overlap did not gate")
@@ -110,8 +113,17 @@ func TestAdaptiveOverlapRearmsAndCooldownKeepsVAD(t *testing.T) {
 	if a.startAdaptiveOverlap(base.Add(500*time.Millisecond), nil) {
 		t.Fatal("historical cooldown overlap used detector")
 	}
-	if a.startAdaptiveOverlap(base.Add(3*time.Second), nil) || a.audioActivityInterruptionDisabled(time.Now()) {
-		t.Fatal("VAD ownership did not persist")
+	if a.startAdaptiveOverlap(base.Add(3*time.Second), nil) {
+		t.Fatal("the same cooldown speech epoch switched to the detector")
+	}
+	a.falseInterruptionMu.Lock()
+	a.userTurnSeq = 2
+	a.falseInterruptionMu.Unlock()
+	if !a.startAdaptiveOverlap(base.Add(4*time.Second), nil) {
+		t.Fatal("new overlap after the cooldown did not use the detector")
+	}
+	if a.adaptiveVADOwned.Load() {
+		t.Fatal("cooldown VAD ownership leaked into the next speech epoch")
 	}
 }
 
@@ -146,12 +158,22 @@ func TestAdaptiveUntimedReleaseKeepsReceiptAndUserSpeech(t *testing.T) {
 	}
 }
 
-func TestAdaptiveUngatedFinalRestoresVAD(t *testing.T) {
+func TestAdaptiveUngatedFinalDoesNotInterruptPlayback(t *testing.T) {
 	a := newAdaptiveTranscriptActivity(t)
-	a.onAgentSpeechStarted(time.Now().Add(-2 * time.Second))
+	output := &recordingAudioOutputController{canPause: true}
+	a.Session.SetAudioOutputController(output)
+	current := NewSpeechHandle(true, DefaultInputDetails())
+	a.currentSpeech = current
+	t.Cleanup(func() {
+		a.cancelFalseInterruptionTimer()
+		current.MarkDone()
+		a.Stop()
+	})
+	a.onAgentSpeechStarted(time.Now())
 	a.OnFinalTranscript(timedGateEvent("late", timeToUnixSeconds(time.Now()), nil))
-	if a.audioActivityInterruptionDisabled(time.Now()) {
-		t.Fatal("ungated final did not restore VAD")
+	if output.pauseCount != 0 || current.IsInterrupted() || a.adaptiveVADOwned.Load() {
+		t.Fatalf("ungated final changed playback/ownership: pause=%d interrupted=%v owned=%v",
+			output.pauseCount, current.IsInterrupted(), a.adaptiveVADOwned.Load())
 	}
 }
 
