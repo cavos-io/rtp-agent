@@ -871,6 +871,9 @@ func mergeProviderTTSEnrichment(metrics, providerMetrics *telemetry.TTSMetrics) 
 	if providerMetrics.OutputTokens != 0 {
 		metrics.OutputTokens = providerMetrics.OutputTokens
 	}
+	if providerMetrics.TotalTokens != 0 {
+		metrics.TotalTokens = providerMetrics.TotalTokens
+	}
 	if providerMetrics.AcquireTime != 0 {
 		metrics.AcquireTime = providerMetrics.AcquireTime
 	}
