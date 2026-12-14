@@ -3266,3 +3266,73 @@ func TestLatencyStreamingTTFBUsesSubmissionForNodeAndBaseline(t *testing.T) {
 		}
 	})
 }
+
+type tokenReportingTTS struct {
+	tts.MetricsEmitter
+	mu   sync.Mutex
+	next int
+}
+
+func (p *tokenReportingTTS) Label() string { return "token-reporting-tts" }
+func (p *tokenReportingTTS) Capabilities() tts.TTSCapabilities {
+	return tts.TTSCapabilities{Streaming: false}
+}
+func (p *tokenReportingTTS) SampleRate() int  { return 24000 }
+func (p *tokenReportingTTS) NumChannels() int { return 1 }
+func (p *tokenReportingTTS) Model() string    { return "voice" }
+func (p *tokenReportingTTS) Provider() string { return "provider" }
+func (p *tokenReportingTTS) Stream(context.Context) (tts.SynthesizeStream, error) {
+	return nil, errors.New("not streaming")
+}
+
+func (p *tokenReportingTTS) Synthesize(context.Context, string) (tts.ChunkedStream, error) {
+	p.mu.Lock()
+	p.next++
+	id := fmt.Sprintf("provider-request-%d", p.next)
+	p.mu.Unlock()
+	return &tokenReportingStream{provider: p, requestID: id}, nil
+}
+
+type tokenReportingStream struct {
+	provider  *tokenReportingTTS
+	requestID string
+	sent      bool
+}
+
+func (s *tokenReportingStream) Next() (*tts.SynthesizedAudio, error) {
+	if s.sent {
+		return nil, io.EOF
+	}
+	s.sent = true
+	s.provider.EmitMetricsCollected(&telemetry.TTSMetrics{RequestID: s.requestID, InputTokens: 7, OutputTokens: 250, TotalTokens: 257})
+	return &tts.SynthesizedAudio{
+		RequestID: s.requestID,
+		Frame:     &model.AudioFrame{SampleRate: 24000, NumChannels: 1, SamplesPerChannel: 240, Data: make([]byte, 480)},
+	}, nil
+}
+
+func (s *tokenReportingStream) Close() error { return nil }
+
+func TestPerformTTSInferenceSumsProviderTokensAcrossSentences(t *testing.T) {
+	textCh := make(chan string, 1)
+	textCh <- "This is the first sentence of the reply. This is the second sentence of the reply."
+	close(textCh)
+	metricsCh := make(chan *telemetry.TTSMetrics, 1)
+
+	data, err := PerformTTSInference(context.Background(), &tokenReportingTTS{}, textCh, withTTSMetricsHandler(func(metrics *telemetry.TTSMetrics) {
+		metricsCh <- metrics
+	}))
+	if err != nil {
+		t.Fatalf("PerformTTSInference error = %v", err)
+	}
+	drainAudioFrames(data.AudioCh)
+
+	select {
+	case metrics := <-metricsCh:
+		if metrics.InputTokens != 14 || metrics.OutputTokens != 500 || metrics.TotalTokens != 514 {
+			t.Fatalf("tokens = %d/%d/%d, want 14/500/514 summed over two sentences", metrics.InputTokens, metrics.OutputTokens, metrics.TotalTokens)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("metrics handler was not called")
+	}
+}
