@@ -1476,7 +1476,7 @@ func (va *PipelineAgent) generateReplyWithContext(ctx context.Context, opts pipe
 			_ = opts.SpeechHandle.MarkGenerationDone()
 		}
 		closeReplyDone()
-		if streamInterrupted {
+		if streamInterrupted || (opts.SpeechHandle != nil && opts.SpeechHandle.IsInterrupted()) {
 			session.UpdateAgentState(AgentStateListening)
 			return
 		}

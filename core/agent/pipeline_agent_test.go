@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -8351,6 +8352,77 @@ func drainForLLMMetrics(ch <-chan MetricsCollectedEvent) bool {
 			}
 		default:
 			return false
+		}
+	}
+}
+
+type countingGenerationTool struct {
+	calls atomic.Int32
+}
+
+func (c *countingGenerationTool) ID() string                 { return "end_call" }
+func (c *countingGenerationTool) Name() string               { return "end_call" }
+func (c *countingGenerationTool) Description() string        { return "" }
+func (c *countingGenerationTool) Parameters() map[string]any { return nil }
+func (c *countingGenerationTool) Execute(context.Context, string) (string, error) {
+	c.calls.Add(1)
+	return "ended", nil
+}
+
+func TestPipelineAgentInterruptedSpeechSkipsItsTools(t *testing.T) {
+	chatCtx := llm.NewChatContext()
+	l := &fakeGenerationLLM{
+		stream: &fakeGenerationLLMStream{
+			chunks: []*llm.ChatChunk{
+				{Delta: &llm.ChoiceDelta{Content: "Terima kasih, sampai jumpa."}},
+				{Delta: &llm.ChoiceDelta{ToolCalls: []llm.FunctionToolCall{{
+					Type:      "function",
+					Name:      "end_call",
+					CallID:    "call_end",
+					Arguments: `{}`,
+				}}}},
+			},
+		},
+	}
+	tool := &countingGenerationTool{}
+	blockStream := &blockingPipelineTTSStream{
+		started: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	session.Tools = []llm.Tool{tool}
+	agent := NewPipelineAgent(nil, nil, l, &blockingPipelineTTS{stream: blockStream}, chatCtx)
+	agent.session = session
+	agent.ctx = context.Background()
+	speech := NewSpeechHandle(true, DefaultInputDetails())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agent.generateReplyWithOptions(pipelineReplyOptions{SpeechHandle: speech})
+	}()
+
+	<-blockStream.started
+	time.Sleep(50 * time.Millisecond)
+	if err := speech.Interrupt(false); err != nil {
+		t.Fatalf("Interrupt error = %v", err)
+	}
+	close(blockStream.unblock)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("generateReplyWithOptions did not return after interruption")
+	}
+	if got := tool.calls.Load(); got != 0 {
+		t.Fatalf("tool calls = %d, want the interrupted speech's tool skipped", got)
+	}
+	for _, item := range chatCtx.Items {
+		if _, ok := item.(*llm.FunctionCall); ok {
+			t.Fatalf("chat item = %#v, want no function call from the interrupted speech", item)
+		}
+		if _, ok := item.(*llm.FunctionCallOutput); ok {
+			t.Fatalf("chat item = %#v, want no function output from the interrupted speech", item)
 		}
 	}
 }
