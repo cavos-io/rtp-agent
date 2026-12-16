@@ -236,3 +236,12 @@ func userSpeechStop(user *llm.ChatMessage) (float64, bool) {
 	stopped, ok := user.Metrics["stopped_speaking_at"].(float64)
 	return stopped, ok
 }
+
+func addLLMNodeTTFSMetric(metrics map[string]any, genData *LLMGenerationData, ttsGen *TTSGenerationData) {
+	if genData == nil || genData.StartedAt.IsZero() || ttsGen == nil || ttsGen.SynthesisStartedAt.IsZero() {
+		return
+	}
+	if ttfs := ttsGen.SynthesisStartedAt.Sub(genData.StartedAt); ttfs >= 0 {
+		metrics["llm_node_ttfs"] = ttfs.Seconds()
+	}
+}

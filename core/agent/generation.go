@@ -52,6 +52,7 @@ type LLMGenerationData struct {
 	ID                 string
 	TTFT               time.Duration
 	TTFTSet            bool
+	StartedAt          time.Time
 	Duration           time.Duration
 	RequestID          string
 	Usage              *llm.CompletionUsage
@@ -151,6 +152,7 @@ func performLLMInference(
 	runCtx, runSpan := telemetry.StartProviderAttempt(requestCtx, "llm_request_run", l, 0)
 
 	startTime := time.Now()
+	data.StartedAt = startTime
 	stream, err := l.Chat(runCtx, chatCtx, chatOptions...)
 	if err != nil {
 		recordInferenceSpanError(runCtx, runSpan, err)
@@ -607,6 +609,7 @@ type TTSGenerationData struct {
 	TimedTextCh         chan tts.TimedString
 	TTFB                time.Duration
 	TTFBSet             bool
+	SynthesisStartedAt  time.Time
 	StreamErr           error
 	ForwardedAudio      bool
 	StartedSpeakingAt   float64
@@ -1033,6 +1036,7 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 					}
 					data.TTFB = time.Since(anchor)
 					data.TTFBSet = true
+					data.SynthesisStartedAt = anchor
 					span.SetAttributes(attribute.Float64(telemetry.AttrResponseTTFB, data.TTFB.Seconds()))
 				}
 			}}
@@ -1254,6 +1258,9 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 					if ttfb, ok := timeSinceStart(audio.SynthesisStartedAt); ok {
 						data.TTFB = ttfb
 						data.TTFBSet = true
+						if !audio.SynthesisStartedAt.IsZero() && !audio.SynthesisStartedAt.After(time.Now()) {
+							data.SynthesisStartedAt = audio.SynthesisStartedAt
+						}
 						span.SetAttributes(attribute.Float64(telemetry.AttrResponseTTFB, data.TTFB.Seconds()))
 					}
 				}
