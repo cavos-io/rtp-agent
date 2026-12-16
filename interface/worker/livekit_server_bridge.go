@@ -4,6 +4,8 @@ import workerlivekit "github.com/cavos-io/rtp-agent/interface/worker/livekit"
 
 var livekitServerRegisterWorkerMessage = workerlivekit.ServerRegisterWorkerMessage
 
+var livekitAvailabilityResponseForReject = workerlivekit.AvailabilityResponseForReject
+
 var livekitServerAvailableWorkerStatusMessage = workerlivekit.ServerAvailableWorkerStatusMessage
 
 var livekitServerDrainingWorkerStatusMessage = workerlivekit.ServerDrainingWorkerStatusMessage

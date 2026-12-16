@@ -146,8 +146,14 @@ type WorkerOptions struct {
 	PortSet                 bool
 	WSURL                   string
 	LoadFunc                func(*AgentServer) float64
-	HealthCheck             func(*AgentServer) error
-	SetupFunc               func(*JobProcess) error
+	// LoadSnapshotFunc takes active+finishing jobs from the decision snapshot.
+	// When set, it replaces LoadFunc; it runs outside the server lock.
+	LoadSnapshotFunc func(int) WorkerLoadSnapshot
+	// MaxConcurrentJobs opts into exact occupied-slot admission with resource-only load.
+	// Zero retains the legacy pending-load projection.
+	MaxConcurrentJobs int
+	HealthCheck       func(*AgentServer) error
+	SetupFunc         func(*JobProcess) error
 	// WSRL is kept for backward compatibility. Prefer WSURL for new code.
 	WSRL                               string
 	APIKey                             string
@@ -196,25 +202,27 @@ type AgentServer struct {
 	requestFnc    func(*JobRequest) error
 	sessionEndFnc func(*JobContext) error
 
-	activeJobs             map[string]*JobContext
-	finishingJobs          map[string]*JobContext
-	pendingAccepts         map[string]JobAcceptArguments
-	pendingTimers          map[string]*time.Timer
-	dispatchTimelines      map[string]jobDispatchTimeline
-	reservedSlots          int
-	draining               bool
-	running                bool
-	mu                     sync.Mutex
-	conn                   *websocket.Conn
-	httpServer             *http.Server
-	httpPort               int
-	prometheusServer       *telemetry.HttpServer
-	workerMessageSink      func(*WorkerMessage) error
-	workerID               string
-	connectionFailed       bool
-	startedHandlers        []WorkerStartedHandler
-	registeredInfoHandlers []WorkerRegisteredInfoHandler
-	registeredHandlers     []WorkerRegisteredHandler
+	activeJobs               map[string]*JobContext
+	finishingJobs            map[string]*JobContext
+	pendingAccepts           map[string]JobAcceptArguments
+	pendingTimers            map[string]*time.Timer
+	dispatchTimelines        map[string]jobDispatchTimeline
+	reservedSlots            int
+	availabilityReservations map[string]*availabilityReservation
+	availabilityGeneration   uint64
+	draining                 bool
+	running                  bool
+	mu                       sync.Mutex
+	conn                     *websocket.Conn
+	httpServer               *http.Server
+	httpPort                 int
+	prometheusServer         *telemetry.HttpServer
+	workerMessageSink        func(*WorkerMessage) error
+	workerID                 string
+	connectionFailed         bool
+	startedHandlers          []WorkerStartedHandler
+	registeredInfoHandlers   []WorkerRegisteredInfoHandler
+	registeredHandlers       []WorkerRegisteredHandler
 
 	consoleSession any // Store local session for CLI console
 	transportRun   func(context.Context) error
@@ -722,6 +730,13 @@ func mergeWorkerOptions(current WorkerOptions, next WorkerOptions) WorkerOptions
 	}
 	if next.LoadFunc != nil {
 		current.LoadFunc = next.LoadFunc
+		current.LoadSnapshotFunc = nil
+	}
+	if next.LoadSnapshotFunc != nil {
+		current.LoadSnapshotFunc = next.LoadSnapshotFunc
+	}
+	if next.MaxConcurrentJobs != 0 {
+		current.MaxConcurrentJobs = next.MaxConcurrentJobs
 	}
 	if next.HealthCheck != nil {
 		current.HealthCheck = next.HealthCheck
@@ -1136,6 +1151,12 @@ func (s *AgentServer) registerWorkerRequest() *WorkerMessage {
 
 func (s *AgentServer) availableWorkerStatusMessage() *WorkerMessage {
 	jobCount := uint32(s.activeJobCount())
+	if s.Options.MaxConcurrentJobs > 0 {
+		d := s.admissionDecision()
+		return livekitServerAvailableWorkerStatusMessage(ServerAvailableWorkerStatusMessageOptions{
+			Load: d.effective, JobCount: jobCount, CanAcceptJob: d.eligible,
+		})
+	}
 	load := s.currentLoad()
 	return livekitServerAvailableWorkerStatusMessage(ServerAvailableWorkerStatusMessageOptions{
 		Load:         load,
@@ -1243,7 +1264,7 @@ func (s *AgentServer) inflightJobCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return len(s.activeJobs) + len(s.finishingJobs) + len(s.pendingAccepts) + s.reservedSlots
+	return s.admissionOccupancyLocked().occupied()
 }
 
 func (s *AgentServer) activeJobCount() int {
@@ -1260,56 +1281,33 @@ func (s *AgentServer) activeJobCount() int {
 }
 
 func (s *AgentServer) currentLoad() float64 {
-	if s.Options.LoadFunc == nil {
-		return 0
+	counts := s.admissionOccupancy()
+	var load float64
+	if s.Options.LoadSnapshotFunc != nil {
+		load = s.Options.LoadSnapshotFunc(counts.active + counts.finishing).Load
+	} else if s.Options.LoadFunc != nil {
+		load = s.Options.LoadFunc(s)
 	}
-	return s.Options.LoadFunc(s)
+	if s.Options.MaxConcurrentJobs > 0 {
+		return s.projectedLoad(load, counts)
+	}
+	return load
 }
 
 func (s *AgentServer) effectiveLoadWithLoad(load float64) float64 {
-	threshold := s.Options.LoadThreshold
-	if threshold <= 0 {
-		return load
-	}
-
-	s.mu.Lock()
-	activeCount := len(s.activeJobs)
-	pendingCount := len(s.pendingAccepts)
-	reservedSlots := s.reservedSlots
-	s.mu.Unlock()
-
-	var jobLoad float64
-	if activeCount > 0 {
-		jobLoad = load / float64(activeCount)
-	} else {
-		idleProcesses := s.Options.NumIdleProcesses
-		if idleProcesses <= 0 {
-			idleProcesses = 1
-		}
-		jobLoad = threshold / float64(idleProcesses)
-	}
-
-	return load + float64(pendingCount+reservedSlots)*jobLoad
+	return s.projectedLoad(load, s.admissionOccupancy())
 }
 
 func (s *AgentServer) availableForJob() bool {
-	if s.Draining() {
-		return false
-	}
-	if s.Options.Simulation {
-		return true
-	}
-	threshold := s.Options.LoadThreshold
-	if threshold <= 0 {
-		return true
-	}
-	if math.IsInf(threshold, 1) {
-		return true
-	}
-	return s.effectiveLoadWithLoad(s.currentLoad()) < threshold
+	return s.admissionDecision().eligible
 }
 
 func (s *AgentServer) availableForJobWithLoad(load float64) bool {
+	if s.Options.MaxConcurrentJobs > 0 {
+		return s.evaluateAdmission(admissionDecision{
+			counts: s.admissionOccupancy(), sample: WorkerLoadSnapshot{Load: load},
+		}).eligible
+	}
 	if s.Draining() {
 		return false
 	}
@@ -1333,6 +1331,7 @@ func (s *AgentServer) validateRunPreconditions() error {
 	s.Options = resolveWorkerOptions(s.Options)
 	if s.Options.WorkerToken != "" {
 		s.Options.LoadFunc = defaultWorkerLoadFunc
+		s.Options.LoadSnapshotFunc = nil
 		s.Options.LoadThreshold = defaultLoadThreshold
 	}
 	if s.Options.LoadThreshold > 1 && !math.IsInf(s.Options.LoadThreshold, 1) && !s.Options.DevMode {
@@ -1516,6 +1515,9 @@ func (s *AgentServer) clearWorkerConnection(conn *websocket.Conn) {
 	}
 	s.conn = nil
 	s.workerID = "unregistered"
+	if s.Options.MaxConcurrentJobs > 0 {
+		s.clearPendingCapacityLocked()
+	}
 }
 
 func (s *AgentServer) RunUnregistered(ctx context.Context) error {
@@ -1622,13 +1624,7 @@ func (s *AgentServer) sendWorkerStatusUpdate() error {
 	if s.Draining() {
 		return s.sendWorkerMessage(livekitServerDrainingWorkerStatusMessage(uint32(s.activeJobCount())))
 	}
-	jobCount := uint32(s.activeJobCount())
-	load := s.currentLoad()
-	return s.sendWorkerMessage(livekitServerAvailableWorkerStatusMessage(ServerAvailableWorkerStatusMessageOptions{
-		Load:         load,
-		JobCount:     jobCount,
-		CanAcceptJob: s.availableForJobWithLoad(load),
-	}))
+	return s.sendWorkerMessage(s.availableWorkerStatusMessage())
 }
 
 func (s *AgentServer) openWorkerWebSocket(ctx context.Context, opts WorkerWebSocketOpenOptions) (WorkerWebSocketOpenResult, error) {
@@ -1753,22 +1749,31 @@ func (s *AgentServer) answerAvailability(ctx context.Context, req *AvailabilityR
 	}()
 	logger.Logger.Infow("Received availability request", "jobId", jobID)
 
-	livekitAnswerServerAvailabilityRequest(AvailabilityAnswerOptions{
-		Request:         req,
-		AgentName:       s.Options.AgentName,
-		AvailableForJob: s.availableForJob,
-		ReserveSlot:     s.reserveAvailabilitySlot,
-		ReleaseSlot:     s.releaseAvailabilitySlot,
-		StoreAccept:     s.storePendingAccept,
-		Send:            s.sendWorkerMessage,
-		HandleRequest:   s.requestFnc,
+	opts := AvailabilityAnswerOptions{
+		Request:   req,
+		AgentName: s.Options.AgentName,
+		AvailableForJob: func() bool {
+			decision := s.admissionDecision()
+			s.logAdmissionDecision(jobID, decision)
+			return decision.eligible
+		},
+		ReserveSlot:   s.reserveAvailabilitySlot,
+		ReleaseSlot:   s.releaseAvailabilitySlot,
+		StoreAccept:   s.storePendingAccept,
+		Send:          s.sendWorkerMessage,
+		HandleRequest: s.requestFnc,
 		OnRequestError: func(err error, jobID string) {
 			logger.Logger.Errorw("availability request callback failed", err, "jobId", jobID)
 		},
 		OnUnavailableRejectError: func(err error, jobID string) {
 			logger.Logger.Errorw("failed to reject availability while unavailable", err, "jobId", jobID)
 		},
-	})
+	}
+	if s.Options.MaxConcurrentJobs > 0 {
+		s.answerWithCapacity(ctx, jobID, opts)
+	} else {
+		livekitAnswerServerAvailabilityRequest(opts)
+	}
 }
 
 func (s *AgentServer) reserveAvailabilitySlot() {
@@ -1804,10 +1809,14 @@ func isWorkerWebSocketDisconnected(err error) bool {
 
 func (s *AgentServer) storePendingAccept(jobID string, args JobAcceptArguments) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return
 	}
+	s.storePendingAcceptLocked(jobID, args)
+}
+
+func (s *AgentServer) storePendingAcceptLocked(jobID string, args JobAcceptArguments) {
 	if s.dispatchTimelines == nil {
 		s.dispatchTimelines = make(map[string]jobDispatchTimeline)
 	}
@@ -1834,7 +1843,6 @@ func (s *AgentServer) storePendingAccept(jobID string, args JobAcceptArguments) 
 			}
 		},
 	})
-	s.mu.Unlock()
 }
 
 func (s *AgentServer) handleAssignment(ctx context.Context, req *JobAssignment) {
