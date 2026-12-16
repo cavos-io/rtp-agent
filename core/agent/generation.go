@@ -678,6 +678,10 @@ type ttsInferenceMetrics struct {
 	requestSpan   trace.Span
 	runSpan       trace.Span
 	recordInput   bool
+
+	// releaseAdapter gives back the shared stream adapter this inference holds.
+	releaseAdapter func()
+	releaseOnce    sync.Once
 }
 
 func newTTSInferenceMetrics(provider tts.TTS, streamed bool, handler func(*telemetry.TTSMetrics), requestSpan, runSpan trace.Span, recordInput bool) *ttsInferenceMetrics {
@@ -823,8 +827,54 @@ func (m *ttsInferenceMetrics) emit(cancelled bool) {
 }
 
 func (m *ttsInferenceMetrics) close() {
-	if m != nil && m.unsubscribe != nil {
+	if m == nil {
+		return
+	}
+	if m.unsubscribe != nil {
 		m.unsubscribe()
+	}
+	if m.releaseAdapter != nil {
+		m.releaseOnce.Do(m.releaseAdapter)
+	}
+}
+
+// sharedStreamAdapters lets inferences that overlap on one provider share one
+// stream adapter. A provider reports each metric to every adapter wrapped around
+// it, and each adapter attributes it to its own wrapper, so a separate adapter
+// per inference would count the same provider usage once per inference.
+var sharedStreamAdapters = struct {
+	sync.Mutex
+	adapters map[tts.TTS]*sharedStreamAdapter
+}{adapters: map[tts.TTS]*sharedStreamAdapter{}}
+
+type sharedStreamAdapter struct {
+	adapter *tts.StreamAdapter
+	refs    int
+}
+
+// acquireStreamAdapter returns the stream adapter for provider, shared with
+// every inference that is running on it, and a function that gives it back. The
+// adapter is dropped when the last inference releases it, so nothing outlives
+// the replies that use it.
+func acquireStreamAdapter(provider tts.TTS) (*tts.StreamAdapter, func()) {
+	if provider == nil || !reflect.TypeOf(provider).Comparable() {
+		return tts.NewStreamAdapter(provider), func() {}
+	}
+	sharedStreamAdapters.Lock()
+	defer sharedStreamAdapters.Unlock()
+	shared := sharedStreamAdapters.adapters[provider]
+	if shared == nil {
+		shared = &sharedStreamAdapter{adapter: tts.NewStreamAdapter(provider)}
+		sharedStreamAdapters.adapters[provider] = shared
+	}
+	shared.refs++
+	return shared.adapter, func() {
+		sharedStreamAdapters.Lock()
+		defer sharedStreamAdapters.Unlock()
+		shared.refs--
+		if shared.refs == 0 && sharedStreamAdapters.adapters[provider] == shared {
+			delete(sharedStreamAdapters.adapters, provider)
+		}
 	}
 }
 
@@ -966,7 +1016,9 @@ func PerformTTSInference(ctx context.Context, t tts.TTS, textCh <-chan string, o
 	metrics := newTTSInferenceMetrics(t, streamed, options.metricsHandler, requestSpan, runSpan, !telemetry.RedactionEnabled(requestCtx))
 
 	if !t.Capabilities().Streaming && !options.PreserveTimedTranscript {
-		t = tts.NewStreamAdapter(t)
+		adapter, release := acquireStreamAdapter(t)
+		metrics.releaseAdapter = release
+		t = adapter
 		metrics.subscribe(t)
 	}
 

@@ -23,6 +23,7 @@ type StreamAdapter struct {
 	forwardMu        sync.Mutex
 	tts              TTS
 	innerUnsubscribe func()
+	innerGeneration  uint64
 	subscribers      int
 	active           []*streamAdapterWrapper
 }
@@ -92,12 +93,18 @@ func (a *StreamAdapter) acquireInner() {
 	if !ok || a.innerUnsubscribe != nil {
 		return
 	}
+	// Each provider subscription has its own generation. The provider hands a
+	// callback to an emit that is already running even after it was removed, and
+	// a new subscription can start before the old one is removed, so a callback
+	// that is not of the current generation must not attribute anything.
+	a.innerGeneration++
+	generation := a.innerGeneration
 	a.innerUnsubscribe = collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
 		// Attribute and emit under one lock, so two provider metrics for the same
 		// stream reach subscribers in the order their running totals were made.
 		a.forwardMu.Lock()
 		defer a.forwardMu.Unlock()
-		if forwarded := a.attributeToWrapper(m); forwarded != nil {
+		if forwarded := a.attributeToWrapper(generation, m); forwarded != nil {
 			a.EmitMetricsCollected(forwarded)
 		}
 	})
@@ -171,12 +178,15 @@ func (a *StreamAdapter) clearActiveWrapper(w *streamAdapterWrapper) {
 // time, the metric goes to the one that started last, which may not be the one
 // that made the request; each wrapper's total can then be off, but every metric
 // is counted once, so the sum over all wrappers is the provider's total.
-func (a *StreamAdapter) attributeToWrapper(m *telemetry.TTSMetrics) *telemetry.TTSMetrics {
+func (a *StreamAdapter) attributeToWrapper(generation uint64, m *telemetry.TTSMetrics) *telemetry.TTSMetrics {
 	if m == nil {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.innerUnsubscribe == nil || generation != a.innerGeneration {
+		return nil
+	}
 	if len(a.active) == 0 {
 		return m
 	}
