@@ -19,11 +19,12 @@ import (
 type StreamAdapter struct {
 	MetricsEmitter
 	ErrorEmitter
-	mu                  sync.Mutex
-	tts                 TTS
-	metricsUnsubscribes []func()
-	active              *streamAdapterWrapper
-	innerSubscribed     bool
+	mu               sync.Mutex
+	forwardMu        sync.Mutex
+	tts              TTS
+	innerUnsubscribe func()
+	subscribers      int
+	active           []*streamAdapterWrapper
 }
 
 func NewStreamAdapter(t TTS) *StreamAdapter {
@@ -50,12 +51,11 @@ func (a *StreamAdapter) Prewarm() {
 
 func (a *StreamAdapter) Close() error {
 	a.mu.Lock()
-	unsubscribes := append([]func(){}, a.metricsUnsubscribes...)
-	a.metricsUnsubscribes = nil
-	a.innerSubscribed = false
+	unsubscribe := a.innerUnsubscribe
+	a.innerUnsubscribe = nil
 	a.mu.Unlock()
 
-	for _, unsubscribe := range unsubscribes {
+	if unsubscribe != nil {
 		unsubscribe()
 	}
 	return nil
@@ -65,29 +65,57 @@ func (a *StreamAdapter) Close() error {
 // the stream that is synthesizing. The forwarded token counts are the running
 // total of that stream, not a delta, so a subscriber must keep the last value
 // per request id and must not add them up.
+//
+// The adapter listens to the inner provider only while it has a subscriber:
+// the first subscriber starts it and the last one to unsubscribe stops it, so a
+// short-lived adapter leaves nothing behind on a long-lived provider.
 func (a *StreamAdapter) OnMetricsCollected(handler TTSMetricsHandler) func() {
-	a.subscribeInner()
-	return a.MetricsEmitter.OnMetricsCollected(handler)
+	a.acquireInner()
+	unsubscribe := a.MetricsEmitter.OnMetricsCollected(handler)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unsubscribe()
+			a.releaseInner()
+		})
+	}
 }
 
-// subscribeInner subscribes to the inner provider once, however many
-// subscribers the adapter has, so a provider metric is attributed once.
-func (a *StreamAdapter) subscribeInner() {
+// acquireInner counts a subscriber and subscribes to the inner provider if no
+// other subscriber has, so a provider metric is attributed once however many
+// subscribers the adapter has.
+func (a *StreamAdapter) acquireInner() {
 	collector, ok := a.tts.(metricsCollectorTTS)
-	if !ok {
-		return
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.innerSubscribed {
+	a.subscribers++
+	if !ok || a.innerUnsubscribe != nil {
 		return
 	}
-	a.innerSubscribed = true
-	a.metricsUnsubscribes = append(a.metricsUnsubscribes, collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+	a.innerUnsubscribe = collector.OnMetricsCollected(func(m *telemetry.TTSMetrics) {
+		// Attribute and emit under one lock, so two provider metrics for the same
+		// stream reach subscribers in the order their running totals were made.
+		a.forwardMu.Lock()
+		defer a.forwardMu.Unlock()
 		if forwarded := a.attributeToWrapper(m); forwarded != nil {
 			a.EmitMetricsCollected(forwarded)
 		}
-	}))
+	})
+}
+
+func (a *StreamAdapter) releaseInner() {
+	a.mu.Lock()
+	a.subscribers--
+	var unsubscribe func()
+	if a.subscribers == 0 {
+		unsubscribe = a.innerUnsubscribe
+		a.innerUnsubscribe = nil
+	}
+	a.mu.Unlock()
+
+	if unsubscribe != nil {
+		unsubscribe()
+	}
 }
 
 func (a *StreamAdapter) OnError(handler TTSErrorHandler) func() {
@@ -110,18 +138,23 @@ func (a *StreamAdapter) Synthesize(ctx context.Context, text string) (ChunkedStr
 	return a.tts.Synthesize(ctx, text)
 }
 
+// setActiveWrapper marks w as synthesizing. Several wrappers can synthesize at
+// once when replies overlap, so they are kept in a list rather than one slot.
 func (a *StreamAdapter) setActiveWrapper(w *streamAdapterWrapper) {
 	a.mu.Lock()
-	a.active = w
+	a.active = append(a.active, w)
 	a.mu.Unlock()
 }
 
-// clearActiveWrapper clears the active wrapper only if it is still w, so a
-// wrapper that finishes late does not clear one that has since started.
+// clearActiveWrapper removes one entry for w, so a wrapper that finishes
+// does not hide another that is still synthesizing.
 func (a *StreamAdapter) clearActiveWrapper(w *streamAdapterWrapper) {
 	a.mu.Lock()
-	if a.active == w {
-		a.active = nil
+	for i := len(a.active) - 1; i >= 0; i-- {
+		if a.active[i] == w {
+			a.active = append(a.active[:i], a.active[i+1:]...)
+			break
+		}
 	}
 	a.mu.Unlock()
 }
@@ -132,21 +165,22 @@ func (a *StreamAdapter) clearActiveWrapper(w *streamAdapterWrapper) {
 // sentence is a separate provider request, so token counts are accumulated per
 // wrapper and every forwarded metric carries the running total of the stream.
 // Providers emit their metric before their stream ends, inside the window in
-// which the wrapper is active. A metric that arrives after the wrapper
-// finished, for example from a cancelled request, keeps the inner request id
-// and is dropped by the merge. When two wrappers synthesize at the same time, a
-// metric can be attributed to the other one; each wrapper's total is then off,
-// but the sum over all wrappers is the provider's total.
+// which the wrapper is active. A metric that arrives when no wrapper is
+// synthesizing, for example from a cancelled request, keeps the inner request
+// id and is dropped by the merge. When two wrappers synthesize at the same
+// time, the metric goes to the one that started last, which may not be the one
+// that made the request; each wrapper's total can then be off, but every metric
+// is counted once, so the sum over all wrappers is the provider's total.
 func (a *StreamAdapter) attributeToWrapper(m *telemetry.TTSMetrics) *telemetry.TTSMetrics {
 	if m == nil {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	w := a.active
-	if w == nil {
+	if len(a.active) == 0 {
 		return m
 	}
+	w := a.active[len(a.active)-1]
 	w.inputTokens += m.InputTokens
 	w.outputTokens += m.OutputTokens
 	w.totalTokens += m.TotalTokens

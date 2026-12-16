@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -3392,6 +3393,39 @@ func TestPerformTTSInferenceDoesNotInflateTokensWhenRepliesOverlap(t *testing.T)
 		}
 		if input != 28 || output != 1000 || total != 1028 {
 			t.Fatalf("run %d: tokens over both replies = %d/%d/%d, want 28/1000/1028 (4 provider requests)", run, input, output, total)
+		}
+	}
+}
+
+type subscriptionCountingTTS struct {
+	tokenReportingTTS
+	live atomic.Int64
+}
+
+func (p *subscriptionCountingTTS) OnMetricsCollected(handler tts.TTSMetricsHandler) func() {
+	p.live.Add(1)
+	unsubscribe := p.tokenReportingTTS.OnMetricsCollected(handler)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unsubscribe()
+			p.live.Add(-1)
+		})
+	}
+}
+
+func TestPerformTTSInferenceLeavesNoProviderSubscriptionBehind(t *testing.T) {
+	provider := &subscriptionCountingTTS{}
+	for reply := 1; reply <= 5; reply++ {
+		if metrics := runTokenReplyThroughAdapter(t, provider); metrics == nil {
+			return
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for provider.live.Load() != 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if live := provider.live.Load(); live != 0 {
+			t.Fatalf("after reply %d the provider still has %d metrics subscriptions, want 0", reply, live)
 		}
 	}
 }

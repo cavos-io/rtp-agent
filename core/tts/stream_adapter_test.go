@@ -346,6 +346,81 @@ func TestStreamAdapterMetricsUnsubscribeRemovesLocalAndProviderHandlers(t *testi
 	}
 }
 
+type subscriptionCountingStreamAdapterTTS struct {
+	*fakeStreamAdapterTTS
+	live int
+}
+
+func (p *subscriptionCountingStreamAdapterTTS) OnMetricsCollected(handler TTSMetricsHandler) func() {
+	p.live++
+	unsubscribe := p.fakeStreamAdapterTTS.OnMetricsCollected(handler)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unsubscribe()
+			p.live--
+		})
+	}
+}
+
+func TestStreamAdapterListensToProviderOnlyWhileItHasSubscribers(t *testing.T) {
+	provider := &subscriptionCountingStreamAdapterTTS{fakeStreamAdapterTTS: &fakeStreamAdapterTTS{}}
+	adapter := NewStreamAdapter(provider)
+	wantLive := func(step string, want int) {
+		t.Helper()
+		if provider.live != want {
+			t.Fatalf("%s: provider has %d metrics subscriptions, want %d", step, provider.live, want)
+		}
+	}
+	received := map[string]int{}
+	var mu sync.Mutex
+	handler := func(name string) TTSMetricsHandler {
+		return func(*telemetry.TTSMetrics) {
+			mu.Lock()
+			received[name]++
+			mu.Unlock()
+		}
+	}
+	emit := func() map[string]int {
+		provider.EmitMetricsCollected(&telemetry.TTSMetrics{RequestID: "req"})
+		mu.Lock()
+		defer mu.Unlock()
+		got := map[string]int{}
+		for name, n := range received {
+			got[name] = n
+		}
+		received = map[string]int{}
+		return got
+	}
+
+	wantLive("before any subscriber", 0)
+	unsubscribeA := adapter.OnMetricsCollected(handler("a"))
+	unsubscribeB := adapter.OnMetricsCollected(handler("b"))
+	wantLive("two subscribers", 1)
+	if got := emit(); got["a"] != 1 || got["b"] != 1 {
+		t.Fatalf("two subscribers received %v, want one metric each", got)
+	}
+
+	unsubscribeA()
+	unsubscribeA()
+	wantLive("after the first unsubscribe", 1)
+	if got := emit(); got["a"] != 0 || got["b"] != 1 {
+		t.Fatalf("after first unsubscribe received %v, want only b once", got)
+	}
+
+	unsubscribeB()
+	wantLive("after the last unsubscribe", 0)
+	if got := emit(); len(got) != 0 {
+		t.Fatalf("after last unsubscribe received %v, want nothing", got)
+	}
+
+	adapter.OnMetricsCollected(handler("c"))
+	wantLive("after a new subscriber", 1)
+	if got := emit(); got["c"] != 1 {
+		t.Fatalf("new subscriber received %d copies, want exactly 1", got["c"])
+	}
+}
+
 func TestStreamAdapterDoesNotForwardProviderErrorEvents(t *testing.T) {
 	provider := &fakeStreamAdapterTTS{}
 	adapter := NewStreamAdapter(provider)
