@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cavos-io/rtp-agent/core/llm"
+	"github.com/cavos-io/rtp-agent/library/logger"
 	"github.com/cavos-io/rtp-agent/library/telemetry"
 	"github.com/sashabaranov/go-openai"
 	"go.opentelemetry.io/otel/attribute"
@@ -1144,6 +1145,9 @@ func (l *LLM) chatEager(ctx context.Context, chatCtx *llm.ChatContext, opts ...l
 	for _, opt := range opts {
 		opt(options)
 	}
+	if len(options.Tools) > 0 && openAIToolsRequireResponsesAPI(l.model) {
+		return nil, llm.NewAPIError(l.model+" does not support function tools on /v1/chat/completions; use the Responses API", nil, false)
+	}
 
 	connectOptions, err := l.effectiveConnectOptions(options)
 	if err != nil {
@@ -1950,6 +1954,12 @@ func buildOpenAIChatCompletionRequestWithReasoningDefaultAndToolSchema(model str
 	if defaultReasoning && req.ReasoningEffort == "" {
 		req.ReasoningEffort = defaultOpenAIReasoningEffort(model, len(options.Tools) > 0)
 	}
+	if len(options.Tools) > 0 && openAIToolsRequireNoReasoning(model) {
+		if req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
+			logger.Logger.Warnw("overriding reasoning_effort: model only supports none with function tools", nil, "model", model, "reasoning_effort", req.ReasoningEffort)
+		}
+		req.ReasoningEffort = "none"
+	}
 	return req
 }
 
@@ -2197,13 +2207,30 @@ func openAIReasoningEffortToolIncompatible(modelName string) bool {
 	return false
 }
 
+func openAIToolsRequireNoReasoning(model string) bool {
+	switch model {
+	case "gpt-5.5", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra":
+		return true
+	}
+	return false
+}
+
+func openAIToolsRequireResponsesAPI(model string) bool {
+	switch model {
+	case "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol":
+		return true
+	}
+	return false
+}
+
 func defaultOpenAIReasoningEffort(model string, hasTools bool) string {
 	modelName := model
 	if hasTools && openAIReasoningEffortToolIncompatible(modelName) {
 		return ""
 	}
 	switch modelName {
-	case "gpt-5.1", "gpt-5.2", "gpt-5.4":
+	case "gpt-5.1", "gpt-5.2", "gpt-5.4",
+		"gpt-5.5", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra":
 		return "none"
 	case "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5.4-mini":
 		return "minimal"
