@@ -82,6 +82,9 @@ func CollectOTelUsageWithContext(ctx context.Context, metrics AgentMetrics) {
 	case *TTSMetrics:
 		attrs := otelModelAttrs(ev.Metadata)
 		addInt64Counter(ctx, meter, "lk.agents.usage.tts_characters", int64(ev.CharactersCount), attrs)
+		addInt64Counter(ctx, meter, "lk.agents.usage.tts_input_tokens", int64(ev.InputTokens), attrs)
+		addInt64Counter(ctx, meter, "lk.agents.usage.tts_output_tokens", int64(ev.OutputTokens), attrs)
+		addInt64Counter(ctx, meter, "lk.agents.usage.tts_total_tokens", int64(ev.TotalTokens), attrs)
 		addFloat64Counter(ctx, meter, "lk.agents.usage.tts_audio_duration", ev.AudioDuration, attrs)
 		recordAcquireTime(ctx, meter, ev.AcquireTime, ev.ConnectionReused, ev.Metadata)
 	case *STTMetrics:
