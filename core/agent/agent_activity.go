@@ -154,7 +154,6 @@ type AgentActivity struct {
 
 	committedSpeechSeq  uint64
 	lateFinalPendingSeq uint64
-	lateFinalQueue      []queuedLateFinal
 
 	providerUnsubscribes []func()
 	registeredTools      []llm.Tool
@@ -2374,35 +2373,7 @@ func (a *AgentActivity) processFinalTranscript(ev *stt.SpeechEvent, replay bool)
 		finalTranscriptAt = time.Now()
 	}
 	sttOwnsTiming := a.turnDetectionMode() == TurnDetectionModeSTT || !a.hasVADModel()
-	speechSeq := a.speechEpoch()
-	heldOrPlaying := replay || a.Session.AgentStateValue() == AgentStateSpeaking
 	a.userTurnMu.Lock()
-	if a.ownedByCommittedTurnLocked(speechSeq, heldOrPlaying) {
-		msg := &llm.ChatMessage{
-			Role:                 llm.ChatRoleUser,
-			Content:              []llm.ChatContent{{Text: transcript}},
-			TranscriptConfidence: &confidence,
-			CreatedAt:            time.Now(),
-			TranscriptOnly:       true,
-		}
-		if validSpeechTiming(ev.SpeechStartTime, ev.SpeechEndTime) {
-			msg.Metrics = map[string]any{
-				"started_speaking_at": *ev.SpeechStartTime,
-				"stopped_speaking_at": *ev.SpeechEndTime,
-			}
-		}
-		queued := a.lateFinalPendingSeq == speechSeq
-		if queued {
-			a.lateFinalQueue = append(a.lateFinalQueue, queuedLateFinal{speechSeq: speechSeq, ev: cloneSpeechEvent(ev), msg: msg})
-		}
-		a.userTurnMu.Unlock()
-		a.Session.Logger().Infow("storing late final transcript for already-committed turn", "transcript", transcript)
-		if !queued {
-			a.commitUserMessage(msg)
-		}
-		return
-	}
-
 	if sttOwnsTiming || a.userSpeechStoppedAt.IsZero() {
 		if ev.SpeechStartTime != nil && (a.userSpeechStartedAt.IsZero() || (sttOwnsTiming && !a.pendingUserTranscriptPresent)) {
 			if a.userTurnStartedAt.IsZero() || a.userTurnStartedAt.Equal(a.userSpeechStartedAt) {
@@ -3942,49 +3913,19 @@ func (a *AgentActivity) ownedByCommittedTurnLocked(speechSeq uint64, heldOrPlayi
 	return len(a.speechQueue) > 0 || (a.currentSpeech != nil && !a.currentSpeech.IsDone())
 }
 
-type queuedLateFinal struct {
-	speechSeq uint64
-	ev        *stt.SpeechEvent
-	msg       *llm.ChatMessage
-}
-
 type lateFinalTurn struct {
 	speechSeq uint64
 	stopped   bool
-	replay    []*stt.SpeechEvent
 }
 
 func (a *AgentActivity) finishLateFinals(turn *lateFinalTurn, answered bool) {
-	a.queueMu.Lock()
-	paused := a.schedulingPaused || a.schedulingDraining
-	a.queueMu.Unlock()
-	canReplay := !answered && !paused && a.ctx.Err() == nil && a.speechEpoch() == turn.speechSeq
-	for {
-		a.userTurnMu.Lock()
-		if !answered && a.committedSpeechSeq == turn.speechSeq {
-			a.committedSpeechSeq = 0
-		}
-		n := 0
-		for n < len(a.lateFinalQueue) && a.lateFinalQueue[n].speechSeq <= turn.speechSeq {
-			n++
-		}
-		if n == 0 {
-			if a.lateFinalPendingSeq == turn.speechSeq {
-				a.lateFinalPendingSeq = 0
-			}
-			a.userTurnMu.Unlock()
-			return
-		}
-		queued := a.lateFinalQueue[:n]
-		a.lateFinalQueue = a.lateFinalQueue[n:]
-		a.userTurnMu.Unlock()
-		for _, item := range queued {
-			if canReplay {
-				turn.replay = append(turn.replay, item.ev)
-			} else {
-				a.commitUserMessage(item.msg)
-			}
-		}
+	a.userTurnMu.Lock()
+	defer a.userTurnMu.Unlock()
+	if !answered && a.committedSpeechSeq == turn.speechSeq {
+		a.committedSpeechSeq = 0
+	}
+	if a.lateFinalPendingSeq == turn.speechSeq {
+		a.lateFinalPendingSeq = 0
 	}
 }
 
@@ -4531,11 +4472,6 @@ func (a *AgentActivity) runEOUDetection(info EndOfTurnInfo, sources ...string) {
 		}
 		a.eouMu.Unlock()
 		_, err := a.completeUserTurn(a.ctx, info)
-		if info.lateFinals != nil {
-			for _, ev := range info.lateFinals.replay {
-				a.processFinalTranscript(ev, true)
-			}
-		}
 		if err != nil {
 			a.Session.Logger().Errorw("user turn completion failed", err)
 			return
