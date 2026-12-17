@@ -218,6 +218,38 @@ func TestCollectOTelUsageRecordsReferenceLLMCounters(t *testing.T) {
 	assertIntCounterPoint(t, rm, "lk.agents.usage.llm_output_tokens", attrs, 11)
 }
 
+func TestCollectOTelUsageRecordsTTSTokenCounters(t *testing.T) {
+	reader := metric.NewManualReader()
+	provider := metric.NewMeterProvider(metric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+	})
+
+	CollectOTelUsage(&TTSMetrics{
+		CharactersCount: 42,
+		InputTokens:     13,
+		OutputTokens:    250,
+		TotalTokens:     263,
+		Metadata:        &Metadata{ModelProvider: "gemini", ModelName: "gemini-tts"},
+	})
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+
+	attrs := attribute.NewSet(
+		attribute.String("model_provider", "gemini"),
+		attribute.String("model_name", "gemini-tts"),
+	)
+	assertIntCounterPoint(t, rm, "lk.agents.usage.tts_characters", attrs, 42)
+	assertIntCounterPoint(t, rm, "lk.agents.usage.tts_input_tokens", attrs, 13)
+	assertIntCounterPoint(t, rm, "lk.agents.usage.tts_output_tokens", attrs, 250)
+	assertIntCounterPoint(t, rm, "lk.agents.usage.tts_total_tokens", attrs, 263)
+}
+
 func TestRecordOTelTurnMetricsRecordsReferenceLatencyHistograms(t *testing.T) {
 	reader := metric.NewManualReader()
 	provider := metric.NewMeterProvider(metric.WithReader(reader))
