@@ -2,7 +2,7 @@
 
 The native transport runs LiveKit FFI in the worker process for room media.
 It is opt-in: **Pion remains the default**, including in binaries built with
-`nativeinprocess`. The supported FFI version is **0.12.80**.
+`nativeinprocess`. The downloader and generated protocol bindings pin **0.16.0**.
 
 This guide covers the shared worker lifecycle. It does not require the local
 experimental probes or a custom native startup function in your application.
@@ -184,5 +184,7 @@ transports must also be removed when reverting a code-configured application.
 - [Library download and platform checksums](../../interface/worker/livekit/nativeroom/download.go)
 - [FFI schema provenance](../../interface/worker/livekit/ffipb/SOURCE.md)
 
-The native starter build command was verified for this documentation change.
-A live download and provider-backed call were not rerun.
+The build, plugin download, and provider-backed call require the native
+dependencies and configured LiveKit providers described above. This audit
+verified the version against the downloader and binding source. Live transport
+commands remain unverified.
