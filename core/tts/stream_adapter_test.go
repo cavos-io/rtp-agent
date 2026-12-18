@@ -796,6 +796,43 @@ func TestStreamAdapterMarksLastFrameInSegmentFinal(t *testing.T) {
 	}
 }
 
+func TestStreamAdapterUtteranceChunkingSynthesizesWholeUtteranceOnce(t *testing.T) {
+	provider := &fakeStreamAdapterTTS{
+		events: []*SynthesizedAudio{{
+			Frame: &model.AudioFrame{
+				Data:              make([]byte, 24000*2/50),
+				SampleRate:        24000,
+				NumChannels:       1,
+				SamplesPerChannel: 24000 / 50,
+			},
+		}},
+	}
+	stream, err := NewStreamAdapter(provider, WithUtteranceChunking()).Stream(context.Background())
+	if err != nil {
+		t.Fatalf("Stream returned error: %v", err)
+	}
+	defer stream.Close()
+
+	if err := stream.PushText("First sentence has enough words. Second sentence"); err != nil {
+		t.Fatalf("PushText(first) returned error: %v", err)
+	}
+	if err := stream.PushText(" has enough words."); err != nil {
+		t.Fatalf("PushText(second) returned error: %v", err)
+	}
+	if err := EndSynthesizeStreamInput(stream); err != nil {
+		t.Fatalf("EndSynthesizeStreamInput returned error: %v", err)
+	}
+
+	for i := 0; i < 5; i++ {
+		if audio := nextStreamAdapterAudio(t, stream); audio.IsFinal {
+			break
+		}
+	}
+	if got, want := provider.texts, []string{"First sentence has enough words. Second sentence has enough words."}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("synthesized texts = %#v, want %#v", got, want)
+	}
+}
+
 func TestStreamAdapterDoesNotMarkIntermediateSentenceFinal(t *testing.T) {
 	provider := &fakeStreamAdapterTTS{
 		events: []*SynthesizedAudio{{

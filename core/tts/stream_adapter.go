@@ -26,12 +26,28 @@ type StreamAdapter struct {
 	innerGeneration  uint64
 	subscribers      int
 	active           []*streamAdapterWrapper
+	utterance        bool
 }
 
-func NewStreamAdapter(t TTS) *StreamAdapter {
-	return &StreamAdapter{
+type StreamAdapterOption func(*StreamAdapter)
+
+// WithUtteranceChunking sends each utterance (all text up to Flush or
+// EndInput) to the provider as one Synthesize call instead of one per
+// sentence. Providers that sample each request independently (Gemini TTS)
+// can drift in voice between requests; one request per utterance removes
+// those boundaries at the cost of waiting for the whole utterance's text.
+func WithUtteranceChunking() StreamAdapterOption {
+	return func(a *StreamAdapter) { a.utterance = true }
+}
+
+func NewStreamAdapter(t TTS, opts ...StreamAdapterOption) *StreamAdapter {
+	adapter := &StreamAdapter{
 		tts: t,
 	}
+	for _, opt := range opts {
+		opt(adapter)
+	}
+	return adapter
 }
 
 func (a *StreamAdapter) Label() string {
@@ -268,6 +284,12 @@ func (a *StreamAdapter) Stream(ctx context.Context) (SynthesizeStream, error) {
 
 func (w *streamAdapterWrapper) run() {
 	tokenizer := newRetainFormatSentenceStream("en")
+	if w.adapter.utterance {
+		// One token for the whole buffer: nothing is emitted until Flush or EndInput.
+		// ponytail: no length cap, so a very long reply is one request; split at a
+		// sentence boundary past ~1,500 chars if providers drift on long inputs.
+		tokenizer = tokenize.NewBufferedTokenStream(func(s string) []string { return []string{s} }, 0, 0)
+	}
 	var helpers sync.WaitGroup
 	defer func() {
 		w.cancel()
