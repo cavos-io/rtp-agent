@@ -164,16 +164,21 @@ window can include silence; it does not promise that duration of voiced speech.
 
 ## Cavos V2 local trial
 
-The Cavos Anura gRPC adapter uses a one-shot onset + 1 s window and supports
-environment selection, correlated logs, and optional audio dumps.
-Unlike the LiveKit example, it retains user audio across agent intervals and waits
-past user speech end to include the real silence required by its model.
+The [Cavos Anura gRPC adapter](../../adapter/cavos/adaptive_interruption.go)
+sends one two-second audio window at onset + 1 s. It retains user audio across
+agent intervals and waits past user speech end to include the silence required
+by its model. The [gRPC contract](../../adapter/cavos/spec/barge_in_service.proto)
+defines the request and verdict.
+
+Set `RTP_AGENT_BARGEIN_GRPC_ADDR` to target a reachable Anura environment.
+`RTP_AGENT_BARGEIN_DUMP_DIR` optionally writes input WAVs for local diagnostics.
+Leave it unset when the audio should not be retained.
 
 ### Local Cloud Insights capture
 
 Use `connect <room> --record` to collect audio, transcripts, traces, and logs.
 Recording is opt-in and uses a unique directory under
-`.tmp/connect-recordings/`, with `recording.ogg` and `session_report.json` retained
+`.tmp/connect-recordings/`, with `audio.ogg` and `session_report.json` retained
 for inspection. The directory is logged at startup. At shutdown, the existing
 worker lifecycle finalizes the recorder and uploads the report to LiveKit Cloud.
 Use the default build: `-tags ffmpeg` disables Cloud recording uploads.
@@ -251,7 +256,8 @@ nix develop -c go tool go-file-arch -config .architecture.yaml ./...
 ```
 
 Replace `./adapter/livekit` with the target package and include any new tests with
-different names. Use the broader commands in DEVELOPMENT when their scope
+different names. The focused commands require the Nix shell and are unverified
+in this audit. Use the broader commands in DEVELOPMENT when their scope
 applies. Report commands actually run, evidence limits, and any remaining
 unsupported provider capability.
 

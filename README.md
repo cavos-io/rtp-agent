@@ -1,11 +1,11 @@
 # RTP Agent
 
-[![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go toolchain](https://img.shields.io/badge/Go-toolchain-00ADD8?logo=go&logoColor=white)](./go.mod)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-0A66C2)](./ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Status](https://img.shields.io/badge/Status-Experimental-orange)](https://github.com/cavos-io/rtp-agent)
 
-Golang-first effort to build a practical alternative to the LiveKit Agent SDK, focused on lower end-to-end latency and reduced hardware requirements.
+Go runtime for developers building realtime voice and multimodal agents. It combines pluggable speech, language model, and avatar providers with a LiveKit worker backend and optional Agora RTC support.
 
 ## Why This Project
 
@@ -22,6 +22,8 @@ Core goals:
 - [Built With](#built-with)
 - [Getting Started](#getting-started)
 - [Usage](#usage)
+- [Test](#test)
+- [Documentation](#documentation)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -32,7 +34,7 @@ Core goals:
 - Go-based worker runtime and CLI entrypoint.
 - Hexagonal architecture (`adapter`, `core`, `interface`, `library`) for clear separation of concerns.
 - Architecture details: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
-- Broad provider coverage with 60+ adapter packages (LLM, STT, TTS, avatar, utilities).
+- [Provider adapters](./adapter) for LLM, STT, TTS, avatar, and other capabilities.
 - LiveKit-compatible worker transport and job lifecycle handling.
 - Optional Agora RTC worker transport for joining Agora channels directly as an agent.
 
@@ -46,102 +48,51 @@ Core goals:
 
 ### Prerequisites
 
-- Go 1.25+ (as defined in `go.mod`)
-- Access to a LiveKit deployment (URL, API key, API secret)
-- For Agora RTC transport: an `Agora-Golang-Server-SDK` checkout with native SDK assets and Agora project credentials.
+- Use the Go toolchain in [`go.mod`](./go.mod). The [Nix development shell](./flake.nix) supplies CGO and native audio and model dependencies.
+- For LiveKit jobs, supply a LiveKit URL, API key, and API secret, plus the models and credentials for your chosen providers. See [runtime configuration](./docs/operations.md#runtime-configuration).
+- For private Go modules, configure GitHub access and `GOPRIVATE=github.com/cavos-io/*`.
 
 ### Installation
 
 ```bash
 git clone https://github.com/cavos-io/rtp-agent.git
 cd rtp-agent
-go mod tidy
 ```
 
 ### Configure Worker Options
 
-Current bootstrap is code-first. Update worker options in [`cmd/main.go`](./cmd/main.go) before running:
-
-```go
-opts := worker.WorkerOptions{
-  AgentName:  "example-agent",
-  WorkerType: worker.WorkerTypeRoom,
-  WSRL:       "wss://<your-livekit-host>",
-  APIKey:     "<your-api-key>",
-  APISecret:  "<your-api-secret>",
-}
-```
+[`cmd/main.go`](./cmd/main.go) composes the worker through `app.DefaultConfigFromEnv()`. Export `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` for the LiveKit backend, then configure your provider selection through the environment.
 
 ## Usage
 
-Run the worker:
+From the repository root, run a configured worker:
 
 ```bash
-go run ./cmd/main.go start
+nix develop -c go run ./cmd start
 ```
 
-Build with in-process FFmpeg recording to write browser-playable MP4/AAC instead of Ogg/Opus:
-
-```bash
-go build -tags ffmpeg ./examples/starter
-```
-
-The `ffmpeg` build tag requires CGO plus the `libavcodec`, `libavformat`, `libavutil`, and `libswresample` development libraries. The repository Nix shell provides them. It links the native libraries directly and does not execute an external `ffmpeg` command. LiveKit session-report upload is disabled in this build because that upload contract requires Ogg audio; local session reports remain available.
-
-Development mode with autoreload:
-
-```bash
-go run ./cmd/main.go dev
-```
-
-Connect mode for local room testing:
-
-```bash
-go run ./cmd/main.go connect <room_name> [participant_identity]
-```
+Use `dev` for development mode or `connect room-name` to execute a local job in a LiveKit room. See [CLI and recording](./docs/operations.md#cli-and-recording).
 
 ### Agora RTC Worker Transport
 
-The Agora transport is optional and built behind the `agora_sdk` tag because it depends on Agora native runtime libraries.
+Follow [Agora build and smoke checks](./docs/operations.md#agora-rtc-worker-transport) if your worker joins Agora channels.
 
-Build an Agora-enabled binary:
-
-```bash
-AGORA_GO_SDK_DIR=/path/to/Agora-Golang-Server-SDK \
-  OUT=.tmp/rtp-agent-agora \
-  scripts/build-agora-sdk.sh
-```
-
-Run the worker in an Agora RTC channel:
+## Test
 
 ```bash
-export RTP_AGENT_TRANSPORT=agora
-export AGORA_GO_SDK_DIR=/path/to/Agora-Golang-Server-SDK
-export LD_LIBRARY_PATH="$AGORA_GO_SDK_DIR/agora_sdk:$LD_LIBRARY_PATH"
-export AGORA_APP_ID=<agora-app-id>
-export AGORA_APP_CERTIFICATE=<agora-app-certificate> # or set AGORA_TOKEN
-export AGORA_CHANNEL=<channel-name>
-export AGORA_UID=agent-0
-
-.tmp/rtp-agent-agora start
+nix develop -c scripts/go-test-all.sh
 ```
 
-Validate the join path with the smoke script:
+See [CI and local checks](./docs/operations.md#ci-and-local-checks) for the full gate, fixtures, and command verification limits.
 
-```bash
-AGORA_GO_SDK_DIR=/path/to/Agora-Golang-Server-SDK \
-  AGORA_APP_ID=<agora-app-id> \
-  AGORA_APP_CERTIFICATE=<agora-app-certificate> \
-  AGORA_CHANNEL=<channel-name> \
-  AGORA_UID=agent-0 \
-  scripts/smoke-agora-rtc.sh
-```
+## Documentation
 
-The smoke script succeeds only after the worker logs `agora transport connected` for a stable window and prints:
-
-```text
-Agora RTC connected
-```
+- [Runtime configuration, CLI, and operations](./docs/operations.md)
+- [Native LiveKit transport](./docs/features/native-transport.md)
+- [Adaptive interruption adapters](./docs/features/adaptive-interruption-adapters.md)
+- [Trace attributes and content controls](./docs/features/python-trace-parity.md)
+- [Development and parity workflow](./DEVELOPMENT.md)
+- [Architecture and extension points](./ARCHITECTURE.md)
 
 ## Roadmap
 
