@@ -97,6 +97,27 @@ func TestPlaybackFailureVisible(t *testing.T) {
 	}
 }
 
+// A caller hang-up closes the native client before session close interrupts
+// the speech. The clear then fails, but the played position must survive so
+// the heard prefix is stored.
+func TestClearAfterTransportCloseKeepsPlayedPosition(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := newPlayback(ctx, func(c context.Context, _ string, _ []byte) error { return c.Err() }, func(*model.AudioFrame) {}, func(error) {})
+	if err := p.Publish(context.Background(), frame(24000)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	p.ClearBuffer()
+	result, err := p.WaitForPlayout(context.WithoutCancel(context.Background()))
+	if err != nil || !result.Interrupted || result.PlaybackPosition < 150*time.Millisecond || result.PlaybackPosition >= time.Second {
+		t.Fatalf("played position lost after transport close: %+v %v", result, err)
+	}
+	if !errors.Is(p.err, context.Canceled) {
+		t.Fatalf("clear failure not recorded: %v", p.err)
+	}
+}
+
 func TestPublishCancellationDoesNotFailHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := newPlayback(context.Background(), func(c context.Context, _ string, _ []byte) error { cancel(); return c.Err() }, func(*model.AudioFrame) {}, func(err error) { t.Errorf("interruption treated as helper failure: %v", err) })
