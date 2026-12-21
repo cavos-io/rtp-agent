@@ -213,6 +213,13 @@ func (p *playback) WaitForPlayout(ctx context.Context) (agent.AudioPlaybackResul
 func (p *playback) waitForSegment(ctx context.Context, target *playbackCompletion) (agent.AudioPlaybackResult, error) {
 	for {
 		p.mu.Lock()
+		// A settled segment keeps its result even if the transport failed later,
+		// e.g. a clear sent after the caller hung up.
+		if target != nil && target.done {
+			result := target.result
+			p.mu.Unlock()
+			return result, nil
+		}
 		if p.err != nil {
 			err := p.err
 			p.mu.Unlock()
@@ -221,11 +228,6 @@ func (p *playback) waitForSegment(ctx context.Context, target *playbackCompletio
 		if target == nil {
 			p.mu.Unlock()
 			return agent.AudioPlaybackResult{}, nil
-		}
-		if target.done {
-			result := target.result
-			p.mu.Unlock()
-			return result, nil
 		}
 		if p.paused.Load() || p.writing {
 			changed := p.changed
