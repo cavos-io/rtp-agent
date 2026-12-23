@@ -2667,6 +2667,12 @@ func TestAnthropicChatAppendsTrailingUserForNoPrefillModels(t *testing.T) {
 	}
 }
 
+func TestAnthropicHaiku55DisablesPrefill(t *testing.T) {
+	if !anthropicModelDisablesPrefill("claude-haiku-5-5") {
+		t.Fatal("claude-haiku-5-5 must append a trailing user turn; the API rejects assistant prefill")
+	}
+}
+
 func TestAnthropicDefaultsMatchReference(t *testing.T) {
 	model, err := NewAnthropicLLM("test-key", "")
 	if err != nil {
