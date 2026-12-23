@@ -2662,14 +2662,43 @@ func TestAnthropicChatAppendsTrailingUserForNoPrefillModels(t *testing.T) {
 	if !ok {
 		t.Fatalf("last content block = %#v, want map", content[0])
 	}
-	if block["type"] != "text" || block["text"] != " " {
-		t.Fatalf("last content block = %#v, want blank reference trailing user text", block)
+	if block["type"] != "text" || block["text"] != "(continue)" {
+		t.Fatalf("last content block = %#v, want non-blank trailing user text; the API rejects whitespace", block)
 	}
 }
 
 func TestAnthropicHaiku55DisablesPrefill(t *testing.T) {
-	if !anthropicModelDisablesPrefill("claude-haiku-5-5") {
-		t.Fatal("claude-haiku-5-5 must append a trailing user turn; the API rejects assistant prefill")
+	transport := &captureRoundTripper{}
+	originalTransport := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+
+	ctx := llm.NewChatContext()
+	ctx.Items = []llm.ChatItem{
+		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
+		&llm.ChatMessage{ID: "assistant", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "hi"}}},
+	}
+	model, err := NewAnthropicLLM("test-key", "claude-haiku-5-5")
+	if err != nil {
+		t.Fatalf("NewAnthropicLLM() error = %v", err)
+	}
+	stream, err := model.Chat(context.Background(), ctx)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	_ = stream.Close()
+
+	body, err := json.Marshal(transport.body["messages"])
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	var messages []anthropicMessage
+	if err := json.Unmarshal(body, &messages); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "user" || len(last.Content) != 1 || strings.TrimSpace(last.Content[0].Text) == "" {
+		t.Fatalf("last message = %+v, want a user turn with non-whitespace text", last)
 	}
 }
 

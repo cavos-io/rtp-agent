@@ -657,7 +657,7 @@ func appendAnthropicTrailingUserMessage(messages []anthropicMessage) []anthropic
 	return append(messages, anthropicMessage{
 		Role: "user",
 		Content: []anthropicContentBlock{
-			{Type: "text", Text: " "},
+			{Type: "text", Text: "(continue)"},
 		},
 	})
 }
