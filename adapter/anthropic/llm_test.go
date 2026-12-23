@@ -2702,6 +2702,30 @@ func TestAnthropicHaiku55DisablesPrefill(t *testing.T) {
 	}
 }
 
+func TestAnthropicModelDisablesPrefill(t *testing.T) {
+	tests := map[string]bool{
+		"claude-3-5-haiku-20241022":  false,
+		"claude-sonnet-4-20250514":   false,
+		"claude-sonnet-4-5-20250929": false,
+		"claude-opus-4-1-20250805":   false,
+		"claude-opus-4-5-20251101":   false,
+		"claude-haiku-4-5-20251001":  false,
+		"claude-sonnet-4-6":          true,
+		"claude-opus-4-6":            true,
+		"claude-opus-4-8":            true,
+		"claude-sonnet-5":            true,
+		"claude-haiku-5-5":           true,
+		"claude-sonnet-5-6":          true,
+		"claude-opus-5-6":            true,
+		"claude-fable-5-2":           true,
+	}
+	for model, want := range tests {
+		if got := anthropicModelDisablesPrefill(model); got != want {
+			t.Errorf("anthropicModelDisablesPrefill(%q) = %t, want %t", model, got, want)
+		}
+	}
+}
+
 func TestBuildAnthropicMessagesSkipsWhitespaceOnlyText(t *testing.T) {
 	ctx := llm.NewChatContext()
 	ctx.Items = []llm.ChatItem{
@@ -3191,7 +3215,7 @@ func TestAnthropicChatAppliesEphemeralCacheControl(t *testing.T) {
 		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
 		&llm.ChatMessage{ID: "assistant", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "hi"}}},
 	}
-	model, err := NewAnthropicLLM("test-key", "claude-test", WithAnthropicCaching("ephemeral"))
+	model, err := NewAnthropicLLM("test-key", "claude-haiku-4-5", WithAnthropicCaching("ephemeral"))
 	if err != nil {
 		t.Fatalf("NewAnthropicLLM() error = %v", err)
 	}
