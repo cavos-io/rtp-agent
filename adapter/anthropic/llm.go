@@ -68,6 +68,7 @@ const (
 var anthropicNoPrefillModelPrefixes = []string{
 	"claude-sonnet-4-6",
 	"claude-opus-4-6",
+	"claude-haiku-5-5",
 }
 
 type LLMOption func(*LLM)
