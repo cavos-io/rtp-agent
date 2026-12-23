@@ -834,7 +834,7 @@ func anthropicSystemBlocks(systemMessages []string, cacheControl map[string]any)
 func anthropicMessageContentBlocks(msg *llm.ChatMessage) ([]anthropicContentBlock, error) {
 	blocks := make([]anthropicContentBlock, 0, len(msg.Content))
 	for _, c := range msg.Content {
-		if c.Text != "" {
+		if strings.TrimSpace(c.Text) != "" {
 			blocks = append(blocks, anthropicContentBlock{Type: "text", Text: c.Text})
 		}
 		if c.Image != nil {

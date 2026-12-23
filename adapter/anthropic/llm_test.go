@@ -2702,6 +2702,24 @@ func TestAnthropicHaiku55DisablesPrefill(t *testing.T) {
 	}
 }
 
+func TestBuildAnthropicMessagesSkipsWhitespaceOnlyText(t *testing.T) {
+	ctx := llm.NewChatContext()
+	ctx.Items = []llm.ChatItem{
+		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
+		&llm.ChatMessage{ID: "blank", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: " \n\t"}}},
+		&llm.ChatMessage{ID: "mixed", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: " "}, {Text: " still here "}}},
+	}
+
+	messages, _ := buildAnthropicMessages(ctx)
+
+	if len(messages) != 1 || messages[0].Role != "user" || len(messages[0].Content) != 2 {
+		t.Fatalf("messages = %+v, want one user message with two text blocks", messages)
+	}
+	if messages[0].Content[0].Text != "hello" || messages[0].Content[1].Text != " still here " {
+		t.Fatalf("content = %+v, want the non-blank text unchanged", messages[0].Content)
+	}
+}
+
 func TestAnthropicDefaultsMatchReference(t *testing.T) {
 	model, err := NewAnthropicLLM("test-key", "")
 	if err != nil {
