@@ -65,10 +65,16 @@ const (
 	defaultAnthropicReadTimeout    = 30 * time.Second
 )
 
-var anthropicNoPrefillModelPrefixes = []string{
-	"claude-sonnet-4-6",
-	"claude-opus-4-6",
-	"claude-haiku-5-5",
+var anthropicPrefillModelPrefixes = []string{
+	"claude-3-",
+	"claude-sonnet-4-0",
+	"claude-sonnet-4-2",
+	"claude-sonnet-4-5",
+	"claude-opus-4-0",
+	"claude-opus-4-1",
+	"claude-opus-4-2",
+	"claude-opus-4-5",
+	"claude-haiku-4-5",
 }
 
 type LLMOption func(*LLM)
@@ -642,12 +648,12 @@ func anthropicToolChoiceNone(choice llm.ToolChoice) bool {
 }
 
 func anthropicModelDisablesPrefill(model string) bool {
-	for _, prefix := range anthropicNoPrefillModelPrefixes {
+	for _, prefix := range anthropicPrefillModelPrefixes {
 		if strings.HasPrefix(model, prefix) {
-			return true
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func appendAnthropicTrailingUserMessage(messages []anthropicMessage) []anthropicMessage {
