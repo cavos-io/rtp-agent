@@ -65,9 +65,16 @@ const (
 	defaultAnthropicReadTimeout    = 30 * time.Second
 )
 
-var anthropicNoPrefillModelPrefixes = []string{
-	"claude-sonnet-4-6",
-	"claude-opus-4-6",
+var anthropicPrefillModelPrefixes = []string{
+	"claude-3-",
+	"claude-sonnet-4-0",
+	"claude-sonnet-4-2",
+	"claude-sonnet-4-5",
+	"claude-opus-4-0",
+	"claude-opus-4-1",
+	"claude-opus-4-2",
+	"claude-opus-4-5",
+	"claude-haiku-4-5",
 }
 
 type LLMOption func(*LLM)
@@ -641,12 +648,12 @@ func anthropicToolChoiceNone(choice llm.ToolChoice) bool {
 }
 
 func anthropicModelDisablesPrefill(model string) bool {
-	for _, prefix := range anthropicNoPrefillModelPrefixes {
+	for _, prefix := range anthropicPrefillModelPrefixes {
 		if strings.HasPrefix(model, prefix) {
-			return true
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func appendAnthropicTrailingUserMessage(messages []anthropicMessage) []anthropicMessage {
@@ -656,7 +663,7 @@ func appendAnthropicTrailingUserMessage(messages []anthropicMessage) []anthropic
 	return append(messages, anthropicMessage{
 		Role: "user",
 		Content: []anthropicContentBlock{
-			{Type: "text", Text: " "},
+			{Type: "text", Text: "(continue)"},
 		},
 	})
 }
@@ -833,7 +840,7 @@ func anthropicSystemBlocks(systemMessages []string, cacheControl map[string]any)
 func anthropicMessageContentBlocks(msg *llm.ChatMessage) ([]anthropicContentBlock, error) {
 	blocks := make([]anthropicContentBlock, 0, len(msg.Content))
 	for _, c := range msg.Content {
-		if c.Text != "" {
+		if strings.TrimSpace(c.Text) != "" {
 			blocks = append(blocks, anthropicContentBlock{Type: "text", Text: c.Text})
 		}
 		if c.Image != nil {

@@ -2662,8 +2662,85 @@ func TestAnthropicChatAppendsTrailingUserForNoPrefillModels(t *testing.T) {
 	if !ok {
 		t.Fatalf("last content block = %#v, want map", content[0])
 	}
-	if block["type"] != "text" || block["text"] != " " {
-		t.Fatalf("last content block = %#v, want blank reference trailing user text", block)
+	if block["type"] != "text" || block["text"] != "(continue)" {
+		t.Fatalf("last content block = %#v, want non-blank trailing user text; the API rejects whitespace", block)
+	}
+}
+
+func TestAnthropicHaiku55DisablesPrefill(t *testing.T) {
+	transport := &captureRoundTripper{}
+	originalTransport := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+
+	ctx := llm.NewChatContext()
+	ctx.Items = []llm.ChatItem{
+		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
+		&llm.ChatMessage{ID: "assistant", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "hi"}}},
+	}
+	model, err := NewAnthropicLLM("test-key", "claude-haiku-5-5")
+	if err != nil {
+		t.Fatalf("NewAnthropicLLM() error = %v", err)
+	}
+	stream, err := model.Chat(context.Background(), ctx)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	_ = stream.Close()
+
+	body, err := json.Marshal(transport.body["messages"])
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	var messages []anthropicMessage
+	if err := json.Unmarshal(body, &messages); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "user" || len(last.Content) != 1 || strings.TrimSpace(last.Content[0].Text) == "" {
+		t.Fatalf("last message = %+v, want a user turn with non-whitespace text", last)
+	}
+}
+
+func TestAnthropicModelDisablesPrefill(t *testing.T) {
+	tests := map[string]bool{
+		"claude-3-5-haiku-20241022":  false,
+		"claude-sonnet-4-20250514":   false,
+		"claude-sonnet-4-5-20250929": false,
+		"claude-opus-4-1-20250805":   false,
+		"claude-opus-4-5-20251101":   false,
+		"claude-haiku-4-5-20251001":  false,
+		"claude-sonnet-4-6":          true,
+		"claude-opus-4-6":            true,
+		"claude-opus-4-8":            true,
+		"claude-sonnet-5":            true,
+		"claude-haiku-5-5":           true,
+		"claude-sonnet-5-6":          true,
+		"claude-opus-5-6":            true,
+		"claude-fable-5-2":           true,
+	}
+	for model, want := range tests {
+		if got := anthropicModelDisablesPrefill(model); got != want {
+			t.Errorf("anthropicModelDisablesPrefill(%q) = %t, want %t", model, got, want)
+		}
+	}
+}
+
+func TestBuildAnthropicMessagesSkipsWhitespaceOnlyText(t *testing.T) {
+	ctx := llm.NewChatContext()
+	ctx.Items = []llm.ChatItem{
+		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
+		&llm.ChatMessage{ID: "blank", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: " \n\t"}}},
+		&llm.ChatMessage{ID: "mixed", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: " "}, {Text: " still here "}}},
+	}
+
+	messages, _ := buildAnthropicMessages(ctx)
+
+	if len(messages) != 1 || messages[0].Role != "user" || len(messages[0].Content) != 2 {
+		t.Fatalf("messages = %+v, want one user message with two text blocks", messages)
+	}
+	if messages[0].Content[0].Text != "hello" || messages[0].Content[1].Text != " still here " {
+		t.Fatalf("content = %+v, want the non-blank text unchanged", messages[0].Content)
 	}
 }
 
@@ -3138,7 +3215,7 @@ func TestAnthropicChatAppliesEphemeralCacheControl(t *testing.T) {
 		&llm.ChatMessage{ID: "user", Role: llm.ChatRoleUser, Content: []llm.ChatContent{{Text: "hello"}}},
 		&llm.ChatMessage{ID: "assistant", Role: llm.ChatRoleAssistant, Content: []llm.ChatContent{{Text: "hi"}}},
 	}
-	model, err := NewAnthropicLLM("test-key", "claude-test", WithAnthropicCaching("ephemeral"))
+	model, err := NewAnthropicLLM("test-key", "claude-haiku-4-5", WithAnthropicCaching("ephemeral"))
 	if err != nil {
 		t.Fatalf("NewAnthropicLLM() error = %v", err)
 	}
