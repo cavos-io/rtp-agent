@@ -6877,3 +6877,43 @@ func TestElevenLabsVoiceParametersChangeConnectionKey(t *testing.T) {
 		t.Fatal("connection key unchanged after voice parameters update")
 	}
 }
+
+func TestElevenLabsTTSPushDuringRefusedHandshakeReturnsStatusError(t *testing.T) {
+	pushing := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-pushing
+		time.Sleep(100 * time.Millisecond)
+		http.Error(w, "invalid api key", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	provider, err := NewTTS("test-key", "voice", "eleven_turbo_v2_5", WithElevenLabsBaseURL(server.URL))
+	if err != nil {
+		t.Fatalf("NewTTS() error = %v", err)
+	}
+	defer provider.Close()
+	stream, err := provider.Stream(context.Background())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	defer func() { go stream.Close() }()
+
+	result := make(chan error, 1)
+	go func() {
+		close(pushing)
+		_ = stream.PushText("Hello there. How are you today? ")
+		_ = stream.Flush()
+		_, err := stream.Next()
+		result <- err
+	}()
+
+	select {
+	case err := <-result:
+		var statusErr *llm.APIStatusError
+		if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("Next() error = %T %v, want APIStatusError 401", err, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("push during a refused handshake never returned")
+	}
+}

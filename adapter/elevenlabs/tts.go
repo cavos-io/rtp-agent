@@ -1422,8 +1422,6 @@ func (c *elevenLabsTTSConnection) matches(streamURL string) bool {
 }
 
 func (c *elevenLabsTTSConnection) connect() {
-	defer close(c.ready)
-
 	conn, resp, err := c.dialer.DialContext(c.ctx, c.streamURL, c.header)
 	if err != nil {
 		switch {
@@ -1434,9 +1432,14 @@ func (c *elevenLabsTTSConnection) connect() {
 		default:
 			err = inference.NewAPIConnectionError(fmt.Sprintf("could not connect to ElevenLabs: %v", err))
 		}
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.ready)
 		c.fail(err)
 		return
 	}
+	defer close(c.ready)
 
 	c.mu.Lock()
 	if c.closed || c.provider.isClosed() {
@@ -2797,7 +2800,14 @@ func (s *elevenLabsStream) waitConnectionLocked() error {
 }
 
 func (s *elevenLabsStream) closeAfterWriteFailureLocked() {
-	err := inference.NewAPIConnectionError("failed to write to elevenlabs")
+	var err error = inference.NewAPIConnectionError("failed to write to elevenlabs")
+	if s.sharedConn != nil {
+		s.sharedConn.mu.Lock()
+		if s.sharedConn.err != nil {
+			err = s.sharedConn.err
+		}
+		s.sharedConn.mu.Unlock()
+	}
 	s.closed = true
 	s.inputErr = io.ErrClosedPipe
 	s.sendError(err)
