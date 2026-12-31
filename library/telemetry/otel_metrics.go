@@ -49,7 +49,7 @@ func RecordE2EOutcome(ctx context.Context, outcome E2EOutcome, dimensions TurnMe
 		return
 	}
 	attrs := append(turnMetricDimensionAttrs(dimensions), attribute.String("outcome", string(outcome)))
-	counter.Add(ctx, 1, metric.WithAttributes(attrs...))
+	counter.Add(ctx, 1, metric.WithAttributes(attrs...), metric.WithAttributes(MetricAttributesFromContext(ctx)...))
 }
 
 func CollectOTelUsage(metrics AgentMetrics) {
@@ -134,6 +134,21 @@ func MeterFromContext(ctx context.Context) metric.Meter {
 	return otel.Meter(otelMetricsMeterName)
 }
 
+type metricAttributesContextKey struct{}
+
+func ContextWithMetricAttributes(ctx context.Context, attrs ...attribute.KeyValue) context.Context {
+	merged := append([]attribute.KeyValue(nil), MetricAttributesFromContext(ctx)...)
+	return context.WithValue(ctx, metricAttributesContextKey{}, append(merged, attrs...))
+}
+
+func MetricAttributesFromContext(ctx context.Context) []attribute.KeyValue {
+	if ctx == nil {
+		return nil
+	}
+	attrs, _ := ctx.Value(metricAttributesContextKey{}).([]attribute.KeyValue)
+	return attrs
+}
+
 func otelModelAttrs(metadata *Metadata) []attribute.KeyValue {
 	if metadata == nil {
 		return nil
@@ -214,7 +229,7 @@ func addInt64Counter(ctx context.Context, meter metric.Meter, name string, value
 	if err != nil {
 		return
 	}
-	counter.Add(ctx, value, metric.WithAttributes(attrs...))
+	counter.Add(ctx, value, metric.WithAttributes(attrs...), metric.WithAttributes(MetricAttributesFromContext(ctx)...))
 }
 
 func addFloat64Counter(ctx context.Context, meter metric.Meter, name string, value float64, attrs []attribute.KeyValue) {
@@ -225,7 +240,7 @@ func addFloat64Counter(ctx context.Context, meter metric.Meter, name string, val
 	if err != nil {
 		return
 	}
-	counter.Add(ctx, value, metric.WithAttributes(attrs...))
+	counter.Add(ctx, value, metric.WithAttributes(attrs...), metric.WithAttributes(MetricAttributesFromContext(ctx)...))
 }
 
 func recordFloat64Histogram(ctx context.Context, meter metric.Meter, name string, value float64, ok bool, attrs []attribute.KeyValue) {
@@ -236,7 +251,7 @@ func recordFloat64Histogram(ctx context.Context, meter metric.Meter, name string
 	if err != nil {
 		return
 	}
-	histogram.Record(ctx, value, metric.WithAttributes(attrs...))
+	histogram.Record(ctx, value, metric.WithAttributes(attrs...), metric.WithAttributes(MetricAttributesFromContext(ctx)...))
 }
 
 func recordReportFloat64Histogram(ctx context.Context, meter metric.Meter, name string, report map[string]any, key string, attrs []attribute.KeyValue) {
@@ -254,5 +269,5 @@ func recordAcquireTime(ctx context.Context, meter metric.Meter, acquireTime floa
 	if err != nil {
 		return
 	}
-	histogram.Record(ctx, acquireTime, metric.WithAttributes(attrs...))
+	histogram.Record(ctx, acquireTime, metric.WithAttributes(attrs...), metric.WithAttributes(MetricAttributesFromContext(ctx)...))
 }

@@ -218,6 +218,36 @@ func TestCollectOTelUsageRecordsReferenceLLMCounters(t *testing.T) {
 	assertIntCounterPoint(t, rm, "lk.agents.usage.llm_output_tokens", attrs, 11)
 }
 
+func TestCollectOTelUsageAddsContextMetricAttributes(t *testing.T) {
+	reader := metric.NewManualReader()
+	provider := metric.NewMeterProvider(metric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+	})
+
+	for tenant, tokens := range map[string]int{"tenant-a": 7, "tenant-b": 5} {
+		ctx := ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", tenant))
+		CollectOTelUsageWithContext(ctx, &LLMMetrics{
+			PromptTokens: tokens,
+			Metadata:     &Metadata{ModelProvider: "openai", ModelName: "gpt-4o"},
+		})
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	for tenant, tokens := range map[string]int64{"tenant-a": 7, "tenant-b": 5} {
+		assertIntCounterPoint(t, rm, "lk.agents.usage.llm_input_tokens", attribute.NewSet(
+			attribute.String("model_provider", "openai"),
+			attribute.String("model_name", "gpt-4o"),
+			attribute.String("organization_id", tenant),
+		), tokens)
+	}
+}
+
 func TestCollectOTelUsageRecordsTTSTokenCounters(t *testing.T) {
 	reader := metric.NewManualReader()
 	provider := metric.NewMeterProvider(metric.WithReader(reader))
