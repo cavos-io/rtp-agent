@@ -194,6 +194,7 @@ func (s *AgentSession) claimAnsweredUserTurn(stopped float64) bool {
 }
 
 func (s *AgentSession) measureAssistantE2E(ctx context.Context, metrics map[string]any, ttsGen *TTSGenerationData, user *llm.ChatMessage, interrupted bool) map[string]any {
+	ctx = telemetry.ContextWithMetricAttributes(ctx, telemetry.MetricAttributesFromContext(s.telemetryContext())...)
 	dimensions := s.turnMetricDimensions
 	dimensions.Interrupted = interrupted
 	stopped, ok := userSpeechStop(user)
