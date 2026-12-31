@@ -7556,6 +7556,38 @@ func TestAgentSessionTelemetryContextUsesActiveRunContext(t *testing.T) {
 	}
 }
 
+func TestAgentSessionTelemetryContextKeepsMetricAttributesAfterStop(t *testing.T) {
+	ctx := telemetry.ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", "tenant-a"))
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	if err := session.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := session.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	got := telemetry.MetricAttributesFromContext(session.telemetryContext())
+	if len(got) != 1 || got[0].Value.AsString() != "tenant-a" {
+		t.Fatalf("metric attributes after stop = %v, want organization_id tenant-a", got)
+	}
+}
+
+func TestAgentSessionTelemetryContextHasMetricAttributesDuringStartup(t *testing.T) {
+	ctx := telemetry.ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", "tenant-a"))
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	var got []attribute.KeyValue
+	_, err := session.StartWithOptions(ctx, StartOptions{BeforeStart: func(context.Context) error {
+		got = telemetry.MetricAttributesFromContext(session.telemetryContext())
+		return nil
+	}})
+	if err != nil {
+		t.Fatalf("StartWithOptions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = session.Stop(context.Background()) })
+	if len(got) != 1 || got[0].Value.AsString() != "tenant-a" {
+		t.Fatalf("metric attributes during startup = %v, want organization_id tenant-a", got)
+	}
+}
+
 func TestAgentSessionUsageUpdatedEventCarriesModelUsage(t *testing.T) {
 	agent := NewAgent("test")
 	session := NewAgentSession(agent, nil, AgentSessionOptions{})
