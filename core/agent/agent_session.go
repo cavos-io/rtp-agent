@@ -315,6 +315,7 @@ type AgentSession struct {
 	startedAt               *float64
 	closing                 bool
 	runCtx                  context.Context
+	metricAttributes        []attribute.KeyValue
 	runCancel               context.CancelFunc
 	usageLoopDone           chan struct{}
 	sessionSpan             trace.Span
@@ -2594,6 +2595,7 @@ func (s *AgentSession) StartWithOptions(ctx context.Context, opts StartOptions) 
 	s.teardownOnce = sync.Once{}
 	startedAt := float64(time.Now().UnixNano()) / 1e9
 	s.startedAt = &startedAt
+	s.metricAttributes = telemetry.MetricAttributesFromContext(ctx)
 
 	if s.VAD == nil {
 		s.VAD = vad.NewSimpleVAD(0.05)
@@ -4012,9 +4014,10 @@ func (s *AgentSession) telemetryContext() context.Context {
 	}
 	s.mu.Lock()
 	ctx := s.runCtx
+	metricAttributes := s.metricAttributes
 	s.mu.Unlock()
 	if ctx == nil {
-		return context.Background()
+		return telemetry.ContextWithMetricAttributes(context.Background(), metricAttributes...)
 	}
 	return ctx
 }

@@ -7556,6 +7556,70 @@ func TestAgentSessionTelemetryContextUsesActiveRunContext(t *testing.T) {
 	}
 }
 
+func TestAgentSessionTelemetryContextKeepsMetricAttributesAfterStop(t *testing.T) {
+	ctx := telemetry.ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", "tenant-a"))
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	if err := session.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := session.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	got := telemetry.MetricAttributesFromContext(session.telemetryContext())
+	if len(got) != 1 || got[0].Value.AsString() != "tenant-a" {
+		t.Fatalf("metric attributes after stop = %v, want organization_id tenant-a", got)
+	}
+}
+
+func TestAgentSessionTelemetryContextHasMetricAttributesDuringStartup(t *testing.T) {
+	ctx := telemetry.ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", "tenant-a"))
+	session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+	var got []attribute.KeyValue
+	_, err := session.StartWithOptions(ctx, StartOptions{BeforeStart: func(context.Context) error {
+		got = telemetry.MetricAttributesFromContext(session.telemetryContext())
+		return nil
+	}})
+	if err != nil {
+		t.Fatalf("StartWithOptions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = session.Stop(context.Background()) })
+	if len(got) != 1 || got[0].Value.AsString() != "tenant-a" {
+		t.Fatalf("metric attributes during startup = %v, want organization_id tenant-a", got)
+	}
+}
+
+func TestMeasureAssistantE2EKeepsSessionMetricAttributesForDetachedContext(t *testing.T) {
+	reader := metric.NewManualReader()
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(metric.NewMeterProvider(metric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+
+	for _, tenant := range []string{"tenant-a", "tenant-b"} {
+		session := NewAgentSession(NewAgent("test"), nil, AgentSessionOptions{})
+		session.runCtx = telemetry.ContextWithMetricAttributes(context.Background(), attribute.String("organization_id", tenant))
+		session.measureAssistantE2E(context.Background(), nil, nil, nil, false)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	seen := map[string]int64{}
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if sum, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "lk.agents.turn.e2e_measurements" {
+				for _, point := range sum.DataPoints {
+					value, _ := point.Attributes.Value("organization_id")
+					seen[value.AsString()] += point.Value
+				}
+			}
+		}
+	}
+	if len(seen) != 2 || seen["tenant-a"] != 1 || seen["tenant-b"] != 1 {
+		t.Fatalf("e2e measurements by organization_id = %v, want one each for tenant-a and tenant-b", seen)
+	}
+}
+
 func TestAgentSessionUsageUpdatedEventCarriesModelUsage(t *testing.T) {
 	agent := NewAgent("test")
 	session := NewAgentSession(agent, nil, AgentSessionOptions{})
